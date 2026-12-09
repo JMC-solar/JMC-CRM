@@ -248,6 +248,17 @@ describe("appRouter", () => {
           { id: 1, amount: "500.00" },
           { id: 2, amount: "250.25" },
         ] as any;
+        if (coll === "cash_requests") return [
+          { id: "cr-1", status: "approved", amount: "100.00" }, // counts amount (no releasedAmount)
+          { id: "cr-2", status: "approved", amount: "50.00", releasedAmount: "60.00" }, // counts released
+          { id: "cr-3", status: "pending", amount: "999.00" }, // excluded
+          { id: "cr-4", status: "rejected", amount: "500.00" }, // excluded
+        ] as any;
+        if (coll === "purchase_orders") return [
+          { id: 1, paidAmount: "200.00" },
+          { id: 2, paidAmount: "75.50" },
+          { id: 3, paidAmount: null }, // null counts as 0
+        ] as any;
         return [];
       });
 
@@ -263,11 +274,17 @@ describe("appRouter", () => {
         lowStockItems: 1,
         conversionRate: 25, // 1 won / 4 total
         totalRevenue: "750.25",
+        totalCashRequests: "160.00", // approved only: 100 + released 60
+        totalPurchasesPaid: "275.50", // 200 + 75.50 + 0
+        netRevenue: "314.75", // 750.25 − 160 − 275.50
         inventoryValue: "225.00", // 2*10 + 10*20 + 1*5
       });
 
       const staffResult = await appRouter.createCaller(createAuthContext("staff")).dashboard.stats();
       expect(staffResult.totalRevenue).toBe("0");
+      expect(staffResult.totalCashRequests).toBe("0");
+      expect(staffResult.totalPurchasesPaid).toBe("0");
+      expect(staffResult.netRevenue).toBe("0");
     });
 
     it("pipelineBreakdown groups opportunities by status via an in-memory reduce", async () => {
