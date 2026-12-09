@@ -619,11 +619,32 @@ export const appRouter = router({
         inventoryValue += item.stockOnHand * Number(item.sellingPrice || 0);
       }
 
-      // Only fetch revenue for admin users
+      // Company cash figures are admin-only. We pull revenue (payments collected),
+      // cash released on approved cash requests, and money actually paid out on
+      // purchase orders, then derive net revenue = revenue − cash requests − purchases.
       let totalRevenue = "0";
+      let totalCashRequests = "0";
+      let totalPurchasesPaid = "0";
+      let netRevenue = "0";
       if (ctx.user?.role === "admin") {
-        const paymentRows = await fsListAll<ProjectPayment>("project_payments", { select: ["amount"] });
-        totalRevenue = money(paymentRows.reduce((sum, p) => sum + Number(p.amount || 0), 0));
+        const [paymentRows, cashRequestRows, poRows] = await Promise.all([
+          fsListAll<ProjectPayment>("project_payments", { select: ["amount"] }),
+          fsListAll<CashRequest>("cash_requests", { select: ["amount", "releasedAmount", "status"] }),
+          fsListAll<PurchaseOrder>("purchase_orders", { select: ["paidAmount"] }),
+        ]);
+        const revenueNum = paymentRows.reduce((sum, p) => sum + Number(p.amount || 0), 0);
+        // Only approved requests represent cash that actually left the office, and we
+        // count the amount RELEASED (which can differ from the amount requested).
+        const cashNum = cashRequestRows.reduce((sum, r) => {
+          if (r.status !== "approved") return sum;
+          const released = r.releasedAmount != null && r.releasedAmount !== "" ? r.releasedAmount : r.amount;
+          return sum + Number(released || 0);
+        }, 0);
+        const purchasesNum = poRows.reduce((sum, po) => sum + Number(po.paidAmount || 0), 0);
+        totalRevenue = money(revenueNum);
+        totalCashRequests = money(cashNum);
+        totalPurchasesPaid = money(purchasesNum);
+        netRevenue = money(revenueNum - cashNum - purchasesNum);
       }
 
       const conversionRate = totalOpps > 0 ? Math.round((wonDeals / totalOpps) * 100) : 0;
@@ -641,6 +662,9 @@ export const appRouter = router({
         // Company cash figures are admin-only. Sub-admins still get the counts
         // (item count, low-stock alerts) — just not the peso totals.
         totalRevenue,
+        totalCashRequests,
+        totalPurchasesPaid,
+        netRevenue,
         inventoryValue: ctx.user?.role === "admin" ? money(inventoryValue) : "0",
       };
     }),
