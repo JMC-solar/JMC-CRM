@@ -20,6 +20,9 @@ import {
   Users,
   Coins,
   Package,
+  Banknote,
+  ShoppingCart,
+  PiggyBank,
 } from "lucide-react";
 import { trpc } from "@/lib/trpc";
 import { formatPHP } from "@/lib/utils";
@@ -76,17 +79,48 @@ export default function Dashboard() {
         <p className="mt-1 text-muted-foreground">Welcome to JMC Solar CRM — your business at a glance.</p>
       </div>
 
+      {/* Financial summary — admin only. Your money at a glance: what came in,
+          what went out, and what you're actually earning. */}
+      {isAdmin && (
+        <div>
+          <h2 className="mb-3 text-sm font-semibold uppercase tracking-wide text-muted-foreground">
+            Financial Summary
+          </h2>
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <StatCard
+              icon={Wallet}
+              accent="green"
+              label="Total Revenue"
+              value={dash ?? formatPHP(stats?.totalRevenue)}
+              hint="All-time payments collected"
+            />
+            <StatCard
+              icon={Banknote}
+              accent="amber"
+              label="Total Cash Requests"
+              value={dash ?? formatPHP(stats?.totalCashRequests)}
+              hint="Cash released on approved requests"
+            />
+            <StatCard
+              icon={ShoppingCart}
+              accent="red"
+              label="Total Purchases Paid"
+              value={dash ?? formatPHP(stats?.totalPurchasesPaid)}
+              hint="Paid out on purchase orders"
+            />
+            <StatCard
+              icon={PiggyBank}
+              accent={Number(stats?.netRevenue ?? 0) >= 0 ? "teal" : "red"}
+              label="Net Revenue"
+              value={dash ?? formatPHP(stats?.netRevenue)}
+              hint="Revenue − cash requests − purchases"
+            />
+          </div>
+        </div>
+      )}
+
       {/* KPI row */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        {isAdmin && (
-          <StatCard
-            icon={Wallet}
-            accent="green"
-            label="Total Revenue"
-            value={dash ?? formatPHP(stats?.totalRevenue)}
-            hint="All-time payments collected"
-          />
-        )}
         <StatCard
           icon={TrendingUp}
           accent="blue"
