@@ -8,12 +8,13 @@ import { Textarea } from "@/components/ui/textarea";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { trpc } from "@/lib/trpc";
-import { Plus, Search, Edit, Trash2, Printer, Wallet, Wrench } from "lucide-react";
+import { Plus, Search, Edit, Trash2, Printer, Wallet, Wrench, Check, X } from "lucide-react";
 import ContactCombobox, { ContactOption } from "@/components/ContactCombobox";
 import { useState } from "react";
 import { toast } from "sonner";
 import { confirm } from "@/lib/confirm";
 import { formatPHP } from "@/lib/utils";
+import { useAuth } from "@/_core/hooks/useAuth";
 
 type RequestType = "maintenance" | "repair" | "warranty";
 
@@ -47,6 +48,13 @@ function paymentBadge(status: string) {
   ) : (
     <Badge variant="outline" className="bg-red-500/15 text-red-400 border-red-500/30">Unpaid</Badge>
   );
+}
+
+function depositBadge(status: string, account?: string | null) {
+  if (status === "approved") return <Badge variant="outline" className="bg-green-500/15 text-green-400 border-green-500/30">✓ Verified{account ? ` → ${account}` : ""}</Badge>;
+  if (status === "pending_approval") return <Badge variant="outline" className="bg-yellow-500/15 text-yellow-400 border-yellow-500/30">Awaiting verification{account ? ` → ${account}` : ""}</Badge>;
+  if (status === "not_deposited") return <Badge variant="outline" className="bg-amber-500/15 text-amber-500 border-amber-500/30">Not deposited</Badge>;
+  return null;
 }
 
 // ============ CREATE / EDIT DIALOG ============
@@ -167,6 +175,8 @@ function RequestFormDialog({
 // ============ PAYMENT DIALOG ============
 function PaymentDialog({ request, open, onOpenChange }: { request: any | null; open: boolean; onOpenChange: (v: boolean) => void }) {
   const utils = trpc.useUtils();
+  const { user } = useAuth();
+  const isAdmin = user?.role === "admin";
   const { data: depositAccounts } = trpc.config.getOptions.useQuery({ category: "deposit_account" });
   const [paid, setPaid] = useState(false);
   const [method, setMethod] = useState<string>("Cash");
@@ -198,6 +208,13 @@ function PaymentDialog({ request, open, onOpenChange }: { request: any | null; o
       utils.maintenanceRequests.list.invalidate();
       toast.success(paid ? "Payment saved" : "Marked as unpaid");
       onOpenChange(false);
+    },
+    onError: (e) => toast.error(e.message),
+  });
+  const approvalMutation = trpc.maintenanceRequests.setDepositApproval.useMutation({
+    onSuccess: (_d, vars) => {
+      utils.maintenanceRequests.list.invalidate();
+      toast.success(vars.approved ? "Deposit verified" : "Verification removed");
     },
     onError: (e) => toast.error(e.message),
   });
@@ -280,6 +297,34 @@ function PaymentDialog({ request, open, onOpenChange }: { request: any | null; o
                   <div><Label>Deposit Date</Label><Input type="date" value={depositDate} onChange={(e) => setDepositDate(e.target.value)} className="bg-input border-border" /></div>
                   <div><Label>Deposit Slip / Reference</Label><Input value={depositReference} onChange={(e) => setDepositReference(e.target.value)} className="bg-input border-border" placeholder="Optional" /></div>
                 </>
+              )}
+
+              {/* Admin verification of the recorded deposit (acts on the saved record). */}
+              {request?.deposited && (
+                <div className="rounded-md border border-border p-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-sm text-muted-foreground">Admin verification</span>
+                    {depositBadge(request.depositApproved ? "approved" : "pending_approval", request.depositAccount)}
+                  </div>
+                  {request.depositApproved && request.depositApprovedByName && (
+                    <p className="mt-1 text-[11px] text-muted-foreground">Verified by {request.depositApprovedByName}</p>
+                  )}
+                  {isAdmin ? (
+                    <div className="mt-2">
+                      {!request.depositApproved ? (
+                        <Button size="sm" className="bg-green-600 text-white hover:bg-green-700" disabled={approvalMutation.isPending} onClick={() => approvalMutation.mutate({ id: request.id, approved: true })}>
+                          <Check className="h-4 w-4 mr-1" /> Verify deposit
+                        </Button>
+                      ) : (
+                        <Button size="sm" variant="outline" className="border-border text-red-400" disabled={approvalMutation.isPending} onClick={() => approvalMutation.mutate({ id: request.id, approved: false })}>
+                          <X className="h-4 w-4 mr-1" /> Un-verify
+                        </Button>
+                      )}
+                    </div>
+                  ) : (
+                    !request.depositApproved && <p className="mt-2 text-[11px] text-muted-foreground">Waiting for an admin to verify this deposit.</p>
+                  )}
+                </div>
               )}
             </>
           )}
@@ -375,12 +420,10 @@ function RequestPanel({ requestType }: { requestType: RequestType }) {
                     <td className="p-3 text-right tabular-nums text-foreground">{formatPHP(r.amount)}</td>
                     <td className="p-3">{workStatusBadge(r.workStatus)}</td>
                     <td className="p-3">
-                      {paymentBadge(r.paymentStatus)}
-                      {r.paymentStatus === "paid" && (
-                        <div className={`text-xs mt-1 ${r.deposited ? "text-green-400" : "text-amber-500"}`}>
-                          {r.deposited ? `Deposited → ${r.depositAccount ?? "?"}` : "Not deposited"}
-                        </div>
-                      )}
+                      <div className="flex flex-col items-start gap-1">
+                        {paymentBadge(r.paymentStatus)}
+                        {r.paymentStatus === "paid" && depositBadge(r.depositStatus, r.depositAccount)}
+                      </div>
                     </td>
                     <td className="p-3">
                       <div className="flex items-center justify-end gap-1">
@@ -399,7 +442,7 @@ function RequestPanel({ requestType }: { requestType: RequestType }) {
       </Card>
 
       <RequestFormDialog requestType={requestType} open={formOpen} onOpenChange={setFormOpen} editing={editing} />
-      <PaymentDialog request={payFor} open={payOpen} onOpenChange={setPayOpen} />
+      <PaymentDialog request={payFor ? (list.find((r: any) => r.id === payFor.id) ?? payFor) : null} open={payOpen} onOpenChange={setPayOpen} />
     </div>
   );
 }

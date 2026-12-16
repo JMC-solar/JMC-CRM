@@ -1004,6 +1004,13 @@ export interface MaintenanceRequest {
   depositAccount?: string | null;
   depositDate?: Date | null;
   depositReference?: string | null; // deposit slip / reference number
+  depositRecordedBy?: number | null;
+  depositRecordedByName?: string | null;
+  // Admin verification that the deposit is genuine (the admin has seen it).
+  depositApproved?: boolean;
+  depositApprovedBy?: number | null;
+  depositApprovedByName?: string | null;
+  depositApprovedAt?: Date | null;
   notes: string | null;
   createdBy: number | null;
   createdByName: string | null;
