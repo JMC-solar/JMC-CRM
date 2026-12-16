@@ -12,6 +12,8 @@ import type {
   NetMetering,
   ProjectBilling,
   NetMeteringBilling,
+  MaintenanceRequest,
+  Contact,
 } from "./models";
 import { requireAuth } from "./_core/requireAuth";
 
@@ -173,6 +175,137 @@ router.get("/api/acknowledgement-receipts/:id/print", requireAuth, async (req, r
     res.status(500).json({ error: "Failed to generate Acknowledgement Receipt" });
   }
 });
+
+// Maintenance / Repair / Warranty request printable bill
+router.get("/api/maintenance-requests/:id/print", requireAuth, async (req, res) => {
+  try {
+    const id = parseInt(req.params.id);
+    const mr = await getById<MaintenanceRequest>("maintenance_requests", id);
+    if (!mr) { res.status(404).json({ error: "Maintenance Request not found" }); return; }
+    const contact = mr.contactId ? await getById<Contact>("contacts", mr.contactId) : null;
+    const html = generateMaintenanceRequestHtml(mr, contact ?? null);
+    res.setHeader("Content-Type", "text/html");
+    res.setHeader("Content-Disposition", `inline; filename="${mr.requestNumber}.html"`);
+    res.send(html);
+  } catch (error) {
+    console.error("Maintenance Request generation error:", error);
+    res.status(500).json({ error: "Failed to generate Maintenance Request" });
+  }
+});
+
+const MAINTENANCE_TYPE_LABEL: Record<string, string> = {
+  maintenance: "Maintenance Request",
+  repair: "Repair Request",
+  warranty: "Warranty Request",
+};
+
+function generateMaintenanceRequestHtml(mr: MaintenanceRequest, contact: Contact | null): string {
+  const typeLabel = MAINTENANCE_TYPE_LABEL[mr.requestType] ?? "Service Request";
+  const customerName = (contact ? [contact.firstName, contact.lastName].filter(Boolean).join(" ") : "") || mr.customerName || "Customer";
+  const address = mr.address || contact?.address || "";
+  const fmtDate = (d: Date | null | undefined) =>
+    d ? new Date(d).toLocaleDateString("en-PH", { year: "numeric", month: "long", day: "numeric" }) : "-";
+  const createdDate = fmtDate(mr.createdAt);
+  const workStatusLabel: Record<string, string> = { pending: "Pending", in_progress: "In Progress", completed: "Completed" };
+  const paid = mr.paymentStatus === "paid";
+
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${escapeHtml(mr.requestNumber)}</title>
+  <style>${getCommonStyles()}
+    .company-logo { height: 50px; width: auto; margin-bottom: 8px; }
+    .status-pill { display: inline-block; padding: 4px 12px; border-radius: 999px; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px; }
+    .pill-paid { background: #dcfce7; color: #166534; }
+    .pill-unpaid { background: #fee2e2; color: #991b1b; }
+    .amount-box { background: #1B2A4A; color: #fff; border-radius: 8px; padding: 20px 24px; display: flex; justify-content: space-between; align-items: center; margin-bottom: 30px; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    .amount-box .label { font-size: 12px; text-transform: uppercase; letter-spacing: 0.8px; opacity: 0.8; }
+    .amount-box .value { font-size: 28px; font-weight: 800; }
+    @media print { .amount-box { background: #1B2A4A !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; } .pill-paid, .pill-unpaid { -webkit-print-color-adjust: exact; print-color-adjust: exact; } }
+  </style>
+</head>
+<body>
+  <div class="page-wrapper">
+    ${getActionButtons()}
+    <div class="document">
+      <div class="header">
+        <div class="company-info">
+          <img src="${getLogoUrl()}" alt="JMC Solar" class="company-logo" />
+          <h1>JMC SOLAR</h1>
+          <div class="tagline">Solar Energy Solutions</div>
+          <div class="contact-details">
+            Lilia Ave., Cogon, Ormoc City<br>
+            Phone: 0917 508 8220 | Email: jmcsolarph@gmail.com
+          </div>
+        </div>
+        <div class="doc-meta">
+          <div class="doc-type">${escapeHtml(typeLabel)}</div>
+          <div class="doc-number">${escapeHtml(mr.requestNumber)}</div>
+          <div class="doc-date">${createdDate}</div>
+        </div>
+      </div>
+
+      <div class="info-grid">
+        <div class="info-box">
+          <h3>Customer</h3>
+          <p><strong>${escapeHtml(customerName)}</strong></p>
+          ${address ? `<p>${escapeHtml(address)}</p>` : ""}
+          ${contact?.phone ? `<p><strong>Phone:</strong> ${escapeHtml(contact.phone)}</p>` : ""}
+        </div>
+        <div class="info-box">
+          <h3>Request</h3>
+          <p><strong>Type:</strong> ${escapeHtml(typeLabel)}</p>
+          <p><strong>Work status:</strong> ${escapeHtml(workStatusLabel[mr.workStatus] ?? mr.workStatus)}</p>
+          <p><strong>Payment:</strong> <span class="status-pill ${paid ? "pill-paid" : "pill-unpaid"}">${paid ? "Paid" : "Unpaid"}</span></p>
+        </div>
+      </div>
+
+      <div class="info-box" style="margin-bottom: 30px;">
+        <h3>Nature of Request</h3>
+        <p>${escapeHtml(mr.nature || "-").replace(/\n/g, "<br>")}</p>
+      </div>
+
+      <div class="amount-box">
+        <div class="label">Amount to Pay</div>
+        <div class="value">${formatPHP(mr.amount)}</div>
+      </div>
+
+      ${paid ? `
+      <div class="info-grid">
+        <div class="info-box">
+          <h3>Payment Received</h3>
+          <p><strong>Method:</strong> ${escapeHtml(mr.paymentMethod || "-")}</p>
+          <p><strong>Date:</strong> ${fmtDate(mr.paymentDate)}</p>
+          ${mr.paymentReference ? `<p><strong>Reference:</strong> ${escapeHtml(mr.paymentReference)}</p>` : ""}
+        </div>
+        <div class="info-box">
+          <h3>Deposit</h3>
+          ${mr.deposited
+            ? `<p><strong>Deposited to:</strong> ${escapeHtml(mr.depositAccount || "-")}</p>
+               <p><strong>Date:</strong> ${fmtDate(mr.depositDate)}</p>
+               ${mr.depositReference ? `<p><strong>Slip / Ref:</strong> ${escapeHtml(mr.depositReference)}</p>` : ""}`
+            : `<p>Not yet deposited</p>`}
+        </div>
+      </div>` : ""}
+
+      ${mr.notes ? `<div class="notes-section"><h3>Notes</h3><p>${escapeHtml(mr.notes).replace(/\n/g, "<br>")}</p></div>` : ""}
+
+      <div class="signature-grid">
+        <div class="sig-block"><div class="sig-space"></div><div class="sig-line">Received by (Customer)</div></div>
+        <div class="sig-block"><div class="sig-space"></div><div class="sig-line">Authorized by (JMC Solar)</div></div>
+      </div>
+
+      <div class="doc-footer">
+        <p class="company-name">JMC Solar Energy Solutions</p>
+        <p>This document was generated by the JMC Solar CRM.</p>
+      </div>
+    </div>
+  </div>
+</body>
+</html>`;
+}
 
 function formatPHP(amount: number | string | null): string {
   const num = Number(amount || 0);

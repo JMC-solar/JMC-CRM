@@ -34,6 +34,7 @@ import ProjectDetail from "./pages/ProjectDetail";
 import NetMetering from "./pages/NetMetering";
 import StockAdjustments from "./pages/StockAdjustments";
 import CashRequests from "./pages/CashRequests";
+import MaintenanceRequests from "./pages/MaintenanceRequests";
 import InventoryAuditLog from "./pages/InventoryAuditLog";
 import WarehouseTransfers from "./pages/WarehouseTransfers";
 import Login from "./pages/Login";
@@ -119,6 +120,7 @@ function AppRouter() {
         <Route path="/special-quotation-templates" component={SpecialQuotationTemplates} />
         <Route path="/stock-adjustments" component={StockAdjustments} />
         <Route path="/cash-requests" component={CashRequests} />
+        <Route path="/maintenance-requests" component={MaintenanceRequests} />
         <Route path="/inventory-audit" component={InventoryAuditLog} />
         <Route path="/warehouse-transfers" component={WarehouseTransfers} />
         <Route path="/settings" component={Settings} />
