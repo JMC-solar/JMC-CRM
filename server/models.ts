@@ -969,3 +969,38 @@ export interface RetailSaleItem {
   lineTotal: string;
   createdAt: Date;
 }
+
+// ============ MAINTENANCE REQUESTS ============
+/** The three request kinds share one collection and one shape; the sub-tabs in the
+ * UI just filter on requestType. Prefixes: MR- maintenance, RP- repair, WR- warranty. */
+export type MaintenanceRequestType = "maintenance" | "repair" | "warranty";
+export type MaintenanceWorkStatus = "pending" | "in_progress" | "completed";
+export type MaintenancePaymentStatus = "unpaid" | "paid";
+
+export interface MaintenanceRequest {
+  id: number;
+  requestNumber: string; // "MR-0001" / "RP-0001" / "WR-0001", unique per type
+  requestType: MaintenanceRequestType;
+  // Customer comes from the Contacts list. customerName is a snapshot taken at
+  // creation and re-derived from the live contact on read; it is the fallback if
+  // the contact is later deleted. address is snapshotted (prefilled from the
+  // contact) but editable per request.
+  contactId: number;
+  customerName: string | null;
+  address: string | null;
+  // Free-text description of the work to be done (nature of the repair/warranty).
+  nature: string;
+  // Amount to pay, set by the admin/sub-admin. May be "0.00" (e.g. in-warranty work).
+  amount: string;
+  workStatus: MaintenanceWorkStatus;
+  // Payment monitoring — a simple paid/unpaid flag plus how it was paid.
+  paymentStatus: MaintenancePaymentStatus;
+  paymentMethod: string | null; // Cash / GCash / Check / Online Transfer
+  paymentDate: Date | null;
+  paymentReference: string | null; // check no., GCash ref, etc.
+  notes: string | null;
+  createdBy: number | null;
+  createdByName: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+}

@@ -101,6 +101,12 @@ const menuSections = [
     ],
   },
   {
+    title: "Services",
+    items: [
+      { icon: Wrench, label: "Maintenance Requests", path: "/maintenance-requests" },
+    ],
+  },
+  {
     title: "Sales",
     items: [
       { icon: FileText, label: "Quotations", path: "/quotations" },
@@ -254,8 +260,8 @@ function DashboardLayoutContent({
     }
     // Dashboard & Analytics (the "Overview" section) are admin-only.
     if (section.title === "Overview" && userRole !== "admin") return false;
-    // Admin and Finance sections only visible to admin and subadmin
-    if ((section.title === "Admin" || section.title === "Finance") && userRole !== "admin" && userRole !== "subadmin") return false;
+    // Admin, Finance and Services sections only visible to admin and subadmin
+    if ((section.title === "Admin" || section.title === "Finance" || section.title === "Services") && userRole !== "admin" && userRole !== "subadmin") return false;
     // SubAdmin can see User Management but not Settings
     return true;
   }).map((section) => {

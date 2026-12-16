@@ -69,6 +69,8 @@ import type {
   RetailSale,
   RetailRemittance,
   RetailSaleItem,
+  MaintenanceRequest,
+  MaintenanceRequestType,
 } from "./models";
 import { money } from "./models";
 import { z } from "zod";
@@ -94,6 +96,26 @@ function nameFor<T>(id: number | null, map: Map<number, T>, nameFn: (row: T) => 
   if (id == null) return null;
   const row = map.get(id);
   return row ? nameFn(row) : null;
+}
+
+/** Next human-readable maintenance request number, e.g. "MR-0001", unique PER TYPE.
+ * Each type keeps its own counter doc so the three sub-tabs number independently and
+ * never skip. Atomic so two simultaneous creates can't collide on a number. */
+const MAINTENANCE_PREFIX: Record<MaintenanceRequestType, string> = {
+  maintenance: "MR",
+  repair: "RP",
+  warranty: "WR",
+};
+async function nextMaintenanceNumber(type: MaintenanceRequestType): Promise<string> {
+  const ref = fdb().collection("counters").doc(`maintenance_requests_${type}`);
+  const seq = await fdb().runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    const current = snap.exists ? Number((snap.data() as any)?.count ?? 0) : 0;
+    const next = current + 1;
+    tx.set(ref, { count: next }, { merge: true });
+    return next;
+  });
+  return `${MAINTENANCE_PREFIX[type]}-${String(seq).padStart(4, "0")}`;
 }
 
 /** Recomputes a quotation's subtotal/discountAmount/taxAmount/totalAmount from its line items + header discount/VAT/labor/installation fields. */
@@ -4229,6 +4251,171 @@ export const appRouter = router({
     }),
     delete: protectedProcedure.input(z.object({ id: z.number() })).mutation(async ({ input }) => {
       await fsDeleteOne("special_quotations", input.id);
+      return { success: true };
+    }),
+  }),
+
+  // ============ MAINTENANCE REQUESTS ============
+  // Maintenance / Repair / Warranty requests. One collection, discriminated by
+  // requestType; the UI shows three sub-tabs. Admin + sub-admin only (reads too:
+  // the sidebar hides it from other roles, but the endpoints are callable directly
+  // and expose customer names, addresses and amounts).
+  maintenanceRequests: router({
+    list: protectedProcedure.input(z.object({
+      requestType: z.enum(["maintenance", "repair", "warranty"]).optional(),
+      search: z.string().optional(),
+    }).optional()).query(async ({ input, ctx }) => {
+      if (!["admin", "subadmin"].includes(ctx.user.role)) {
+        throw new Error("Only Admin or Sub Admin can view maintenance requests");
+      }
+      const [all, contacts] = await Promise.all([
+        fsListAll<MaintenanceRequest>("maintenance_requests"),
+        fsListAll<Contact>("contacts"),
+      ]);
+      const contactMap = new Map(contacts.map(c => [c.id, c]));
+      let rows = all;
+      if (input?.requestType) rows = rows.filter(r => r.requestType === input.requestType);
+      if (input?.search) {
+        const s = input.search.trim().toLowerCase();
+        rows = rows.filter(r =>
+          (nameFor(r.contactId, contactMap, personName) ?? r.customerName ?? "").toLowerCase().includes(s) ||
+          (r.requestNumber ?? "").toLowerCase().includes(s) ||
+          (r.nature ?? "").toLowerCase().includes(s)
+        );
+      }
+      rows = rows.slice().sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+      return rows.map(r => ({
+        ...r,
+        // Re-derive the live customer name; fall back to the snapshot.
+        customerName: nameFor(r.contactId, contactMap, personName) ?? r.customerName,
+      }));
+    }),
+
+    get: protectedProcedure.input(z.object({ id: z.number() })).query(async ({ input, ctx }) => {
+      if (!["admin", "subadmin"].includes(ctx.user.role)) {
+        throw new Error("Only Admin or Sub Admin can view maintenance requests");
+      }
+      const row = await fsGetById<MaintenanceRequest>("maintenance_requests", input.id);
+      if (!row) return null;
+      const contact = await fsGetById<Contact>("contacts", row.contactId);
+      return { ...row, customerName: (contact ? personName(contact) : null) ?? row.customerName };
+    }),
+
+    create: protectedProcedure.input(z.object({
+      requestType: z.enum(["maintenance", "repair", "warranty"]),
+      contactId: z.number(),
+      address: z.string().optional(),
+      nature: z.string().min(1, "Describe the nature of the request"),
+      amount: z.number().min(0).default(0),
+      workStatus: z.enum(["pending", "in_progress", "completed"]).default("pending"),
+      notes: z.string().optional(),
+    })).mutation(async ({ input, ctx }) => {
+      if (!["admin", "subadmin"].includes(ctx.user.role)) {
+        throw new Error("Only Admin or Sub Admin can create maintenance requests");
+      }
+      const contact = await fsGetById<Contact>("contacts", input.contactId);
+      if (!contact) throw new Error("Selected customer does not exist");
+
+      const requestNumber = await nextMaintenanceNumber(input.requestType);
+      const id = await fsInsertOne<Record<string, unknown>>("maintenance_requests", {
+        requestNumber,
+        requestType: input.requestType,
+        contactId: input.contactId,
+        customerName: personName(contact),
+        // Prefill the address from the contact when the form left it blank.
+        address: (input.address ?? "").trim() || contact.address || null,
+        nature: input.nature.trim(),
+        amount: money(input.amount),
+        workStatus: input.workStatus,
+        paymentStatus: "unpaid",
+        paymentMethod: null,
+        paymentDate: null,
+        paymentReference: null,
+        notes: input.notes?.trim() || null,
+        createdBy: ctx.user.id,
+        createdByName: ctx.user.name,
+      });
+      await fsAudit(ctx.user.id, ctx.user.name, "create", "maintenance_request", id, `Created ${requestNumber} for ${personName(contact) ?? "customer"}`);
+      return { id, requestNumber };
+    }),
+
+    update: protectedProcedure.input(z.object({
+      id: z.number(),
+      contactId: z.number().optional(),
+      address: z.string().optional(),
+      nature: z.string().min(1).optional(),
+      amount: z.number().min(0).optional(),
+      workStatus: z.enum(["pending", "in_progress", "completed"]).optional(),
+      notes: z.string().optional(),
+    })).mutation(async ({ input, ctx }) => {
+      if (!["admin", "subadmin"].includes(ctx.user.role)) {
+        throw new Error("Only Admin or Sub Admin can edit maintenance requests");
+      }
+      const row = await fsGetById<MaintenanceRequest>("maintenance_requests", input.id);
+      if (!row) throw new Error("Maintenance request not found");
+
+      const patch: Record<string, unknown> = {};
+      if (input.contactId != null && input.contactId !== row.contactId) {
+        const contact = await fsGetById<Contact>("contacts", input.contactId);
+        if (!contact) throw new Error("Selected customer does not exist");
+        patch.contactId = input.contactId;
+        patch.customerName = personName(contact);
+      }
+      if (input.address !== undefined) patch.address = input.address.trim() || null;
+      if (input.nature !== undefined) patch.nature = input.nature.trim();
+      if (input.amount !== undefined) patch.amount = money(input.amount);
+      if (input.workStatus !== undefined) patch.workStatus = input.workStatus;
+      if (input.notes !== undefined) patch.notes = input.notes.trim() || null;
+
+      await fsUpdateOne("maintenance_requests", input.id, patch);
+      await fsAudit(ctx.user.id, ctx.user.name, "update", "maintenance_request", input.id, `Updated ${row.requestNumber}`);
+      return { success: true };
+    }),
+
+    // Record / clear payment. Marking paid requires a method; unmarking clears the
+    // method, date and reference so the record never shows a stale payment.
+    setPayment: protectedProcedure.input(z.object({
+      id: z.number(),
+      paid: z.boolean(),
+      paymentMethod: z.enum(["Cash", "GCash", "Check", "Online Transfer"]).optional(),
+      paymentDate: z.string().optional(),
+      paymentReference: z.string().optional(),
+    })).mutation(async ({ input, ctx }) => {
+      if (!["admin", "subadmin"].includes(ctx.user.role)) {
+        throw new Error("Only Admin or Sub Admin can record maintenance payments");
+      }
+      const row = await fsGetById<MaintenanceRequest>("maintenance_requests", input.id);
+      if (!row) throw new Error("Maintenance request not found");
+
+      if (input.paid) {
+        if (!input.paymentMethod) throw new Error("Choose how the customer paid");
+        await fsUpdateOne("maintenance_requests", input.id, {
+          paymentStatus: "paid",
+          paymentMethod: input.paymentMethod,
+          paymentDate: input.paymentDate ? new Date(input.paymentDate) : new Date(),
+          paymentReference: input.paymentReference?.trim() || null,
+        });
+        await fsAudit(ctx.user.id, ctx.user.name, "payment", "maintenance_request", input.id, `Marked ${row.requestNumber} paid (${input.paymentMethod})`);
+      } else {
+        await fsUpdateOne("maintenance_requests", input.id, {
+          paymentStatus: "unpaid",
+          paymentMethod: null,
+          paymentDate: null,
+          paymentReference: null,
+        });
+        await fsAudit(ctx.user.id, ctx.user.name, "payment", "maintenance_request", input.id, `Marked ${row.requestNumber} unpaid`);
+      }
+      return { success: true };
+    }),
+
+    delete: protectedProcedure.input(z.object({ id: z.number() })).mutation(async ({ input, ctx }) => {
+      if (!["admin", "subadmin"].includes(ctx.user.role)) {
+        throw new Error("Only Admin or Sub Admin can delete maintenance requests");
+      }
+      const row = await fsGetById<MaintenanceRequest>("maintenance_requests", input.id);
+      if (!row) throw new Error("Maintenance request not found");
+      await fsDeleteOne("maintenance_requests", input.id);
+      await fsAudit(ctx.user.id, ctx.user.name, "delete", "maintenance_request", input.id, `Deleted ${row.requestNumber}`);
       return { success: true };
     }),
   }),
