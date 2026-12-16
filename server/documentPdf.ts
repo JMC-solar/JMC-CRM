@@ -183,7 +183,7 @@ router.get("/api/maintenance-requests/:id/print", requireAuth, async (req, res) 
     const mr = await getById<MaintenanceRequest>("maintenance_requests", id);
     if (!mr) { res.status(404).json({ error: "Maintenance Request not found" }); return; }
     const contact = mr.contactId ? await getById<Contact>("contacts", mr.contactId) : null;
-    const html = generateMaintenanceRequestHtml(mr, contact);
+    const html = generateMaintenanceRequestHtml(mr, contact ?? null);
     res.setHeader("Content-Type", "text/html");
     res.setHeader("Content-Disposition", `inline; filename="${mr.requestNumber}.html"`);
     res.send(html);
