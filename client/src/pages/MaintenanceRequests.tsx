@@ -167,25 +167,36 @@ function RequestFormDialog({
 // ============ PAYMENT DIALOG ============
 function PaymentDialog({ request, open, onOpenChange }: { request: any | null; open: boolean; onOpenChange: (v: boolean) => void }) {
   const utils = trpc.useUtils();
-  const [paid, setPaid] = useState(true);
+  const { data: depositAccounts } = trpc.config.getOptions.useQuery({ category: "deposit_account" });
+  const [paid, setPaid] = useState(false);
   const [method, setMethod] = useState<string>("Cash");
   const [date, setDate] = useState("");
   const [reference, setReference] = useState("");
+  const [deposited, setDeposited] = useState(false);
+  const [depositAccount, setDepositAccount] = useState("");
+  const [depositDate, setDepositDate] = useState("");
+  const [depositReference, setDepositReference] = useState("");
 
+  const today = () => new Date().toISOString().slice(0, 10);
   const [seededFor, setSeededFor] = useState<number | null>(null);
   if (open && request && seededFor !== request.id) {
     setSeededFor(request.id);
-    setPaid(request.paymentStatus !== "paid"); // default action = mark paid if currently unpaid
+    // Reflect the request's CURRENT state so nothing changes unless you change it.
+    setPaid(request.paymentStatus === "paid");
     setMethod(request.paymentMethod || "Cash");
-    setDate(request.paymentDate ? new Date(request.paymentDate).toISOString().slice(0, 10) : new Date().toISOString().slice(0, 10));
+    setDate(request.paymentDate ? new Date(request.paymentDate).toISOString().slice(0, 10) : today());
     setReference(request.paymentReference ?? "");
+    setDeposited(!!request.deposited);
+    setDepositAccount(request.depositAccount ?? "");
+    setDepositDate(request.depositDate ? new Date(request.depositDate).toISOString().slice(0, 10) : today());
+    setDepositReference(request.depositReference ?? "");
   }
   if (!open && seededFor !== null) setSeededFor(null);
 
   const mutation = trpc.maintenanceRequests.setPayment.useMutation({
     onSuccess: () => {
       utils.maintenanceRequests.list.invalidate();
-      toast.success(paid ? "Marked as paid" : "Marked as unpaid");
+      toast.success(paid ? "Payment saved" : "Marked as unpaid");
       onOpenChange(false);
     },
     onError: (e) => toast.error(e.message),
@@ -193,12 +204,17 @@ function PaymentDialog({ request, open, onOpenChange }: { request: any | null; o
 
   const submit = () => {
     if (!request) return;
+    if (paid && deposited && !depositAccount) { toast.error("Choose which account it was deposited to"); return; }
     mutation.mutate({
       id: request.id,
       paid,
       paymentMethod: paid ? (method as any) : undefined,
       paymentDate: paid ? date : undefined,
       paymentReference: paid ? reference : undefined,
+      deposited: paid ? deposited : false,
+      depositAccount: paid && deposited ? depositAccount : undefined,
+      depositDate: paid && deposited ? depositDate : undefined,
+      depositReference: paid && deposited ? depositReference : undefined,
     });
   };
 
@@ -213,7 +229,7 @@ function PaymentDialog({ request, open, onOpenChange }: { request: any | null; o
             <div className="flex justify-between"><span className="text-muted-foreground">Amount to pay</span><span className="font-bold tabular-nums text-foreground">{formatPHP(request?.amount)}</span></div>
           </div>
           <div>
-            <Label>Status</Label>
+            <Label>Payment status</Label>
             <Select value={paid ? "paid" : "unpaid"} onValueChange={(v) => setPaid(v === "paid")}>
               <SelectTrigger className="bg-input border-border"><SelectValue /></SelectTrigger>
               <SelectContent>
@@ -235,6 +251,36 @@ function PaymentDialog({ request, open, onOpenChange }: { request: any | null; o
               </div>
               <div><Label>Payment Date</Label><Input type="date" value={date} onChange={(e) => setDate(e.target.value)} className="bg-input border-border" /></div>
               <div><Label>Reference (Check #, GCash ref, etc.)</Label><Input value={reference} onChange={(e) => setReference(e.target.value)} className="bg-input border-border" placeholder="Optional" /></div>
+
+              {/* Deposit tracking */}
+              <div className="border-t border-border pt-4">
+                <Label>Deposited to bank?</Label>
+                <Select value={deposited ? "yes" : "no"} onValueChange={(v) => setDeposited(v === "yes")}>
+                  <SelectTrigger className="bg-input border-border"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="no">Not yet deposited</SelectItem>
+                    <SelectItem value="yes">Deposited</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              {deposited && (
+                <>
+                  <div>
+                    <Label>Deposited to account *</Label>
+                    <Select value={depositAccount} onValueChange={setDepositAccount}>
+                      <SelectTrigger className="bg-input border-border"><SelectValue placeholder="Select account..." /></SelectTrigger>
+                      <SelectContent>
+                        {(depositAccounts ?? []).map((a: any) => <SelectItem key={a.id} value={a.value}>{a.value}</SelectItem>)}
+                      </SelectContent>
+                    </Select>
+                    {(!depositAccounts || depositAccounts.length === 0) && (
+                      <p className="text-xs text-amber-500 mt-1">No bank accounts set up yet. Add them in Settings → Deposit Accounts.</p>
+                    )}
+                  </div>
+                  <div><Label>Deposit Date</Label><Input type="date" value={depositDate} onChange={(e) => setDepositDate(e.target.value)} className="bg-input border-border" /></div>
+                  <div><Label>Deposit Slip / Reference</Label><Input value={depositReference} onChange={(e) => setDepositReference(e.target.value)} className="bg-input border-border" placeholder="Optional" /></div>
+                </>
+              )}
             </>
           )}
           <Button onClick={submit} disabled={mutation.isPending} className="w-full bg-primary text-primary-foreground">
@@ -328,7 +374,14 @@ function RequestPanel({ requestType }: { requestType: RequestType }) {
                     <td className="p-3 text-muted-foreground"><div className="truncate max-w-[260px]">{r.nature}</div></td>
                     <td className="p-3 text-right tabular-nums text-foreground">{formatPHP(r.amount)}</td>
                     <td className="p-3">{workStatusBadge(r.workStatus)}</td>
-                    <td className="p-3">{paymentBadge(r.paymentStatus)}</td>
+                    <td className="p-3">
+                      {paymentBadge(r.paymentStatus)}
+                      {r.paymentStatus === "paid" && (
+                        <div className={`text-xs mt-1 ${r.deposited ? "text-green-400" : "text-amber-500"}`}>
+                          {r.deposited ? `Deposited → ${r.depositAccount ?? "?"}` : "Not deposited"}
+                        </div>
+                      )}
+                    </td>
                     <td className="p-3">
                       <div className="flex items-center justify-end gap-1">
                         <Button variant="ghost" size="icon" title="Payment" onClick={() => openPay(r)}><Wallet className="h-4 w-4" /></Button>

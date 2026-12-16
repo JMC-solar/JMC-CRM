@@ -998,6 +998,12 @@ export interface MaintenanceRequest {
   paymentMethod: string | null; // Cash / GCash / Check / Online Transfer
   paymentDate: Date | null;
   paymentReference: string | null; // check no., GCash ref, etc.
+  // Where the received money was banked. Only meaningful once paid. depositAccount
+  // comes from the deposit_account config (the same list as retail/project payments).
+  deposited?: boolean;
+  depositAccount?: string | null;
+  depositDate?: Date | null;
+  depositReference?: string | null; // deposit slip / reference number
   notes: string | null;
   createdBy: number | null;
   createdByName: string | null;

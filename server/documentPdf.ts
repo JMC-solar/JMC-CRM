@@ -280,7 +280,14 @@ function generateMaintenanceRequestHtml(mr: MaintenanceRequest, contact: Contact
           <p><strong>Date:</strong> ${fmtDate(mr.paymentDate)}</p>
           ${mr.paymentReference ? `<p><strong>Reference:</strong> ${escapeHtml(mr.paymentReference)}</p>` : ""}
         </div>
-        <div class="info-box"></div>
+        <div class="info-box">
+          <h3>Deposit</h3>
+          ${mr.deposited
+            ? `<p><strong>Deposited to:</strong> ${escapeHtml(mr.depositAccount || "-")}</p>
+               <p><strong>Date:</strong> ${fmtDate(mr.depositDate)}</p>
+               ${mr.depositReference ? `<p><strong>Slip / Ref:</strong> ${escapeHtml(mr.depositReference)}</p>` : ""}`
+            : `<p>Not yet deposited</p>`}
+        </div>
       </div>` : ""}
 
       ${mr.notes ? `<div class="notes-section"><h3>Notes</h3><p>${escapeHtml(mr.notes).replace(/\n/g, "<br>")}</p></div>` : ""}

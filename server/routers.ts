@@ -4331,6 +4331,10 @@ export const appRouter = router({
         paymentMethod: null,
         paymentDate: null,
         paymentReference: null,
+        deposited: false,
+        depositAccount: null,
+        depositDate: null,
+        depositReference: null,
         notes: input.notes?.trim() || null,
         createdBy: ctx.user.id,
         createdByName: ctx.user.name,
@@ -4380,6 +4384,12 @@ export const appRouter = router({
       paymentMethod: z.enum(["Cash", "GCash", "Check", "Online Transfer"]).optional(),
       paymentDate: z.string().optional(),
       paymentReference: z.string().optional(),
+      // Deposit tracking: whether the received money was banked, and to which
+      // account (from the deposit_account config). Only meaningful when paid.
+      deposited: z.boolean().optional(),
+      depositAccount: z.string().optional(),
+      depositDate: z.string().optional(),
+      depositReference: z.string().optional(),
     })).mutation(async ({ input, ctx }) => {
       if (!["admin", "subadmin"].includes(ctx.user.role)) {
         throw new Error("Only Admin or Sub Admin can record maintenance payments");
@@ -4389,19 +4399,31 @@ export const appRouter = router({
 
       if (input.paid) {
         if (!input.paymentMethod) throw new Error("Choose how the customer paid");
+        const deposited = input.deposited ?? false;
+        if (deposited && !input.depositAccount) throw new Error("Choose which account the payment was deposited to");
         await fsUpdateOne("maintenance_requests", input.id, {
           paymentStatus: "paid",
           paymentMethod: input.paymentMethod,
           paymentDate: input.paymentDate ? new Date(input.paymentDate) : new Date(),
           paymentReference: input.paymentReference?.trim() || null,
+          // Deposit details only stick when actually deposited; otherwise cleared.
+          deposited,
+          depositAccount: deposited ? (input.depositAccount ?? null) : null,
+          depositDate: deposited ? (input.depositDate ? new Date(input.depositDate) : new Date()) : null,
+          depositReference: deposited ? (input.depositReference?.trim() || null) : null,
         });
-        await fsAudit(ctx.user.id, ctx.user.name, "payment", "maintenance_request", input.id, `Marked ${row.requestNumber} paid (${input.paymentMethod})`);
+        await fsAudit(ctx.user.id, ctx.user.name, "payment", "maintenance_request", input.id, `Marked ${row.requestNumber} paid (${input.paymentMethod})${deposited ? `, deposited to ${input.depositAccount}` : ""}`);
       } else {
+        // Unpaid means no money in hand, so any deposit record is cleared too.
         await fsUpdateOne("maintenance_requests", input.id, {
           paymentStatus: "unpaid",
           paymentMethod: null,
           paymentDate: null,
           paymentReference: null,
+          deposited: false,
+          depositAccount: null,
+          depositDate: null,
+          depositReference: null,
         });
         await fsAudit(ctx.user.id, ctx.user.name, "payment", "maintenance_request", input.id, `Marked ${row.requestNumber} unpaid`);
       }
