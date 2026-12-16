@@ -285,7 +285,8 @@ function generateMaintenanceRequestHtml(mr: MaintenanceRequest, contact: Contact
           ${mr.deposited
             ? `<p><strong>Deposited to:</strong> ${escapeHtml(mr.depositAccount || "-")}</p>
                <p><strong>Date:</strong> ${fmtDate(mr.depositDate)}</p>
-               ${mr.depositReference ? `<p><strong>Slip / Ref:</strong> ${escapeHtml(mr.depositReference)}</p>` : ""}`
+               ${mr.depositReference ? `<p><strong>Slip / Ref:</strong> ${escapeHtml(mr.depositReference)}</p>` : ""}
+               <p><strong>Verification:</strong> ${mr.depositApproved ? `Verified${mr.depositApprovedByName ? ` by ${escapeHtml(mr.depositApprovedByName)}` : ""}` : "Awaiting admin verification"}</p>`
             : `<p>Not yet deposited</p>`}
         </div>
       </div>` : ""}

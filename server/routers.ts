@@ -4288,6 +4288,8 @@ export const appRouter = router({
         ...r,
         // Re-derive the live customer name; fall back to the snapshot.
         customerName: nameFor(r.contactId, contactMap, personName) ?? r.customerName,
+        // Deposit lifecycle for the badge: approved / pending_approval / not_deposited / none.
+        depositStatus: r.depositApproved ? "approved" : r.deposited ? "pending_approval" : r.paymentStatus === "paid" ? "not_deposited" : "none",
       }));
     }),
 
@@ -4335,6 +4337,12 @@ export const appRouter = router({
         depositAccount: null,
         depositDate: null,
         depositReference: null,
+        depositRecordedBy: null,
+        depositRecordedByName: null,
+        depositApproved: false,
+        depositApprovedBy: null,
+        depositApprovedByName: null,
+        depositApprovedAt: null,
         notes: input.notes?.trim() || null,
         createdBy: ctx.user.id,
         createdByName: ctx.user.name,
@@ -4411,6 +4419,14 @@ export const appRouter = router({
           depositAccount: deposited ? (input.depositAccount ?? null) : null,
           depositDate: deposited ? (input.depositDate ? new Date(input.depositDate) : new Date()) : null,
           depositReference: deposited ? (input.depositReference?.trim() || null) : null,
+          depositRecordedBy: deposited ? ctx.user.id : null,
+          depositRecordedByName: deposited ? (ctx.user.name || "Unknown") : null,
+          // Recording (or changing) a deposit always resets admin verification —
+          // the admin must re-confirm what they've actually seen.
+          depositApproved: false,
+          depositApprovedBy: null,
+          depositApprovedByName: null,
+          depositApprovedAt: null,
         });
         await fsAudit(ctx.user.id, ctx.user.name, "payment", "maintenance_request", input.id, `Marked ${row.requestNumber} paid (${input.paymentMethod})${deposited ? `, deposited to ${input.depositAccount}` : ""}`);
       } else {
@@ -4424,9 +4440,29 @@ export const appRouter = router({
           depositAccount: null,
           depositDate: null,
           depositReference: null,
+          depositRecordedBy: null,
+          depositRecordedByName: null,
+          depositApproved: false,
+          depositApprovedBy: null,
+          depositApprovedByName: null,
+          depositApprovedAt: null,
         });
         await fsAudit(ctx.user.id, ctx.user.name, "payment", "maintenance_request", input.id, `Marked ${row.requestNumber} unpaid`);
       }
+      return { success: true };
+    }),
+
+    // Admin-only: verify (or un-verify) that a recorded deposit is genuine — the
+    // admin confirms they have seen the money land in the account.
+    setDepositApproval: adminProcedure.input(z.object({ id: z.number(), approved: z.boolean() })).mutation(async ({ input, ctx }) => {
+      const row = await fsGetById<MaintenanceRequest>("maintenance_requests", input.id);
+      if (!row) throw new Error("Maintenance request not found");
+      if (input.approved && !row.deposited) throw new Error("Can't verify a deposit that hasn't been marked deposited");
+      const now = new Date();
+      await fsUpdateOne("maintenance_requests", input.id, input.approved
+        ? { depositApproved: true, depositApprovedBy: ctx.user.id, depositApprovedByName: ctx.user.name || "Admin", depositApprovedAt: now }
+        : { depositApproved: false, depositApprovedBy: null, depositApprovedByName: null, depositApprovedAt: null });
+      await fsAudit(ctx.user.id, ctx.user.name, input.approved ? "approve" : "reject", "maintenance_request", input.id, `${input.approved ? "Verified" : "Un-verified"} deposit for ${row.requestNumber}`);
       return { success: true };
     }),
 
