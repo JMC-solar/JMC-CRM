@@ -14,7 +14,7 @@ import { formatPHP } from "@/lib/utils";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
 import { toast } from "sonner";
 import { useLocation, useParams } from "wouter";
 
@@ -640,8 +640,10 @@ function PaymentsSection({ projectId }: { projectId: number }) {
 
   // --- Project Billing (contract amount + additions = what the client owes) ---
   // Additions are usually inventory items (qty × unit price); a line can also be
-  // a free-text lump sum like the contract amount. Pulling from inventory does
-  // NOT touch stock — you can bill items you'll order later.
+  // a free-text lump sum like the contract amount. Saving reconciles stock for
+  // inventory-linked lines (see reconcileProjectMaterials): adding/raising a qty
+  // deducts stock, lowering/removing it returns stock. Free-text lines never move
+  // stock. billingPreview surfaces the exact change before save (Change #3).
   type BillRow = { description: string; inventoryItemId: number | null; sku: string | null; quantity: string; unitPrice: string };
   const emptyBillRow = (): BillRow => ({ description: "", inventoryItemId: null, sku: null, quantity: "1", unitPrice: "" });
   const [isBillingOpen, setIsBillingOpen] = useState(false);
@@ -738,6 +740,40 @@ function PaymentsSection({ projectId }: { projectId: number }) {
   };
 
   const billTotal = billRows.reduce((s, r) => s + rowTotal(r), 0);
+
+  // Change #3 — before saving an edit to the measured extras, preview exactly
+  // what will change: which items return to / come off stock, and how the
+  // customer's total moves. Stock and charge always move together (a fair
+  // correction), so staff see both before they commit.
+  const currentIssued = useMemo(() => {
+    const m = new Map<number, { name: string; qty: number }>();
+    for (const it of ((project as any)?.materialsIssued ?? [])) {
+      m.set(it.itemId, { name: it.itemName || it.sku || `#${it.itemId}`, qty: Number(it.quantity || 0) });
+    }
+    return m;
+  }, [project]);
+
+  const billingPreview = useMemo(() => {
+    const desired = new Map<number, { name: string; qty: number }>();
+    for (const r of billRows) {
+      const qty = parseFloat(r.quantity) || 0;
+      if (r.inventoryItemId && qty > 0) {
+        const prev = desired.get(r.inventoryItemId);
+        const name = r.description?.trim() || r.sku || `#${r.inventoryItemId}`;
+        desired.set(r.inventoryItemId, { name: prev?.name || name, qty: (prev?.qty || 0) + qty });
+      }
+    }
+    const ids = new Set<number>([...Array.from(currentIssued.keys()), ...Array.from(desired.keys())]);
+    const stockChanges: { name: string; delta: number }[] = [];
+    ids.forEach((id) => {
+      const was = currentIssued.get(id)?.qty || 0;
+      const now = desired.get(id)?.qty || 0;
+      const delta = now - was; // >0 = deduct more from stock; <0 = return to stock
+      if (delta !== 0) stockChanges.push({ name: desired.get(id)?.name || currentIssued.get(id)?.name || `#${id}`, delta });
+    });
+    const oldTotal = Number((billing as any)?.total || 0);
+    return { stockChanges, oldTotal, newTotal: billTotal, totalDelta: billTotal - oldTotal, hasBilling: !!billing };
+  }, [billRows, currentIssued, billing, billTotal]);
 
   const handleSaveBilling = () => {
     const items = billRows
@@ -1058,7 +1094,9 @@ function PaymentsSection({ projectId }: { projectId: number }) {
           <div className="space-y-3">
             <p className="text-xs text-muted-foreground">
               Starts from the project's contract amount. Add items from inventory (they carry a unit price) or add a manual line.
-              Set the quantity — the total is what the client is billed. Adding inventory items here does not change your stock.
+              Set the quantity — the total is what the client is billed. Inventory-linked lines also move stock when you save:
+              adding or raising a quantity deducts it, and lowering or removing a line returns it to stock. To fix a measured
+              extra (e.g. wire), just change its quantity — the preview before Save shows exactly what changes.
             </p>
 
             {/* Column labels */}
@@ -1159,6 +1197,30 @@ function PaymentsSection({ projectId }: { projectId: number }) {
               <Label className="text-xs">Notes</Label>
               <Textarea value={billNotes} onChange={(e) => setBillNotes(e.target.value)} placeholder="Optional notes shown on the billing..." className="bg-input border-border" />
             </div>
+
+            {(billingPreview.stockChanges.length > 0 || (billingPreview.hasBilling && billingPreview.totalDelta !== 0)) && (
+              <div className="rounded-md border border-border bg-muted/20 p-3 text-sm space-y-2">
+                <p className="text-xs font-medium text-muted-foreground">When you save, this will happen:</p>
+                {billingPreview.stockChanges.length > 0 && (
+                  <ul className="space-y-0.5">
+                    {billingPreview.stockChanges.map((c, i) => (
+                      <li key={i} className={c.delta < 0 ? "text-green-400" : "text-orange-400"}>
+                        {c.delta < 0 ? `↩ Return ${-c.delta} ${c.name} to stock` : `↗ Deduct ${c.delta} more ${c.name} from stock`}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {billingPreview.hasBilling && billingPreview.totalDelta !== 0 && (
+                  <p className="text-foreground">
+                    Customer total: {formatPHP(billingPreview.oldTotal)} → <span className="font-semibold">{formatPHP(billingPreview.newTotal)}</span>{" "}
+                    <span className={billingPreview.totalDelta < 0 ? "text-green-400" : "text-orange-400"}>
+                      ({billingPreview.totalDelta < 0 ? "−" : "+"}{formatPHP(Math.abs(billingPreview.totalDelta))})
+                    </span>
+                  </p>
+                )}
+                <p className="text-[11px] text-muted-foreground">Stock and the customer’s charge update together — check these numbers before saving.</p>
+              </div>
+            )}
 
             <div className="flex flex-wrap gap-2 pt-3 border-t border-border">
               <Button className="bg-primary text-primary-foreground" onClick={handleSaveBilling} disabled={saveBillingMutation.isPending}>
