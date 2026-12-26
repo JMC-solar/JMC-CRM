@@ -58,6 +58,7 @@ import type {
   NetMeteringBilling,
   ProjectBilling,
   ProjectBillingItem,
+  ProjectReturn,
   SpecialQuotationTemplate,
   SpecialQuotation,
   CashRequest,
@@ -1391,18 +1392,137 @@ export const appRouter = router({
       await fsAudit(ctx.user.id, ctx.user.name, "create", "stock_transaction", input.itemId, `${input.type} x${input.quantity} for item #${input.itemId}${input.purpose ? ` (${input.purpose})` : ''}`);
       return { success: true };
     }),
-    // Change #1 — read-only list of a project's "Project Use" releases, for the
-    // project page. Shows item, quantity and date only; it adds to NO total and
-    // changes nothing. Pre-change releases (no projectId) never appear here.
+    // Change #1/#2 — read-only list of a project's "Project Use" releases with
+    // their return tallies (taken / returned good / returned damaged / not
+    // returned) and each release's return history. Adds to NO total; changes
+    // nothing. Pre-change releases (no projectId) never appear here.
     listByProject: protectedProcedure.input(z.object({ projectId: z.number() })).query(async ({ input }) => {
-      const [rows, items] = await Promise.all([
+      const [rows, items, returns] = await Promise.all([
         fsListAll<StockTransaction>("stock_transactions", { where: [["projectId", "==", input.projectId]] }),
         fsListAll<InventoryItem>("inventory_items"),
+        fsListAll<ProjectReturn>("project_returns", { where: [["projectId", "==", input.projectId]] }),
       ]);
       const itemMap = new Map(items.map(i => [i.id, i]));
+      const returnsByRelease = new Map<number, ProjectReturn[]>();
+      for (const r of returns) {
+        const arr = returnsByRelease.get(r.releaseId) ?? [];
+        arr.push(r);
+        returnsByRelease.set(r.releaseId, arr);
+      }
       return rows
+        .filter(t => t.type === "stock_out" && t.purpose === "Project Use")
         .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
-        .map(t => ({ id: t.id, itemId: t.itemId, itemName: itemMap.get(t.itemId)?.name ?? null, sku: itemMap.get(t.itemId)?.sku ?? null, quantity: t.quantity, createdAt: t.createdAt, createdByName: t.createdByName }));
+        .map(t => {
+          const taken = Number(t.quantity || 0);
+          const good = Number(t.returnedGood || 0);
+          const damaged = Number(t.returnedDamaged || 0);
+          return {
+            id: t.id, itemId: t.itemId,
+            itemName: itemMap.get(t.itemId)?.name ?? null, sku: itemMap.get(t.itemId)?.sku ?? null,
+            taken, returnedGood: good, returnedDamaged: damaged,
+            notReturned: Math.max(0, taken - good - damaged),
+            createdAt: t.createdAt, createdByName: t.createdByName,
+            returns: (returnsByRelease.get(t.id) ?? [])
+              .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
+              .map(r => ({ id: r.id, goodQty: r.goodQty, damagedQty: r.damagedQty, notes: r.notes, createdAt: r.createdAt, createdByName: r.createdByName })),
+          };
+        });
+    }),
+    // Change #2 — record a return from a "Project Use" release. Good items go back
+    // to sellable stock; damaged items go to the item's for-disposal count (never
+    // sellable). Validated and applied inside ONE transaction so two people (or a
+    // double-click) can never return more than was taken. The original release row
+    // is never altered except its running return tallies.
+    createReturn: protectedProcedure.input(z.object({
+      releaseId: z.number(),
+      goodQty: z.number().nonnegative().default(0),
+      damagedQty: z.number().nonnegative().default(0),
+      notes: z.string().optional(),
+    })).mutation(async ({ input, ctx }) => {
+      const good = input.goodQty || 0;
+      const damaged = input.damagedQty || 0;
+      if (good <= 0 && damaged <= 0) throw new Error("Enter a good or damaged quantity to return.");
+
+      // All ids are allocated BEFORE the transaction (the counter is itself a
+      // transaction and must not run inside this one).
+      const returnId = await fsAllocateIds("project_returns");
+      const goodTxnId = good > 0 ? await fsAllocateIds("stock_transactions") : 0;
+      const goodAuditId = good > 0 ? await fsAllocateIds("inventory_audit_log") : 0;
+      const damagedAuditId = damaged > 0 ? await fsAllocateIds("inventory_audit_log") : 0;
+      const now = new Date();
+
+      const outcome = await fdb().runTransaction(async (tx) => {
+        const releaseRef = fdb().collection("stock_transactions").doc(String(input.releaseId));
+        const relSnap = await tx.get(releaseRef);
+        if (!relSnap.exists) throw new Error("That release was not found.");
+        const rel = relSnap.data() as StockTransaction;
+        if (rel.type !== "stock_out" || rel.purpose !== "Project Use" || rel.projectId == null) {
+          throw new Error("Returns can only be recorded against a Project Use release.");
+        }
+        const taken = Number(rel.quantity || 0);
+        const prevGood = Number(rel.returnedGood || 0);
+        const prevDamaged = Number(rel.returnedDamaged || 0);
+        const notReturned = taken - prevGood - prevDamaged;
+        if (good + damaged > notReturned) {
+          throw new Error(`Can't return ${good + damaged}. Only ${notReturned} of this release is still out.`);
+        }
+
+        const itemRef = fdb().collection("inventory_items").doc(String(rel.itemId));
+        const itemSnap = await tx.get(itemRef);
+        const item = itemSnap.exists ? (itemSnap.data() as InventoryItem) : undefined;
+        const prevStock = item?.stockOnHand ?? 0;
+        const prevDamagedStock = item?.stockDamaged ?? 0;
+        const newStock = prevStock + good;                 // only GOOD re-enters sellable stock
+        const newDamagedStock = prevDamagedStock + damaged; // damaged → for-disposal shelf
+
+        // Item counters.
+        tx.set(itemRef, { stockOnHand: newStock, stockDamaged: newDamagedStock, updatedAt: now }, { merge: true });
+        // Release running tallies (taken quantity untouched).
+        tx.set(releaseRef, { returnedGood: prevGood + good, returnedDamaged: prevDamaged + damaged, updatedAt: now }, { merge: true });
+        // The return record itself (history; many allowed per release).
+        tx.set(fdb().collection("project_returns").doc(String(returnId)), {
+          id: returnId, releaseId: input.releaseId, projectId: rel.projectId,
+          itemId: rel.itemId, itemName: item?.name ?? null, sku: item?.sku ?? null,
+          goodQty: good, damagedQty: damaged, notes: input.notes ?? null,
+          createdBy: ctx.user.id, createdByName: ctx.user.name || "Unknown", createdAt: now,
+        });
+
+        // Ledger: a stock_in for the GOOD quantity keeps the stock ledger honest.
+        if (good > 0) {
+          tx.set(fdb().collection("stock_transactions").doc(String(goodTxnId)), {
+            id: goodTxnId, itemId: rel.itemId, type: "stock_in", quantity: good,
+            reference: rel.projectName || null, purpose: "Return from Project",
+            purposeOptionId: null, purposeRefId: null, purposeRefName: null,
+            projectId: rel.projectId, projectName: rel.projectName ?? null, releaseId: input.releaseId,
+            accountId: null, accountName: null, contactId: null, contactName: null,
+            notes: `Good return from release #${input.releaseId}`,
+            createdBy: ctx.user.id, createdByName: ctx.user.name || "Unknown", createdAt: now,
+          });
+          tx.set(fdb().collection("inventory_audit_log").doc(String(goodAuditId)), {
+            id: goodAuditId, itemId: rel.itemId, itemName: item?.name ?? null, itemSku: item?.sku ?? null,
+            transactionType: "stock_in", quantity: good, previousStock: prevStock, newStock,
+            sourceLocation: null, destinationLocation: item?.warehouseLocation ?? null,
+            reference: rel.projectName || null, purpose: `Return from Project (${rel.projectName ?? ""})`,
+            notes: `Good return from release #${input.releaseId}`,
+            performedBy: ctx.user.id, performedByName: ctx.user.name || "Unknown", createdAt: now,
+          });
+        }
+        // Ledger: damaged does NOT change sellable stock (previousStock == newStock).
+        if (damaged > 0) {
+          tx.set(fdb().collection("inventory_audit_log").doc(String(damagedAuditId)), {
+            id: damagedAuditId, itemId: rel.itemId, itemName: item?.name ?? null, itemSku: item?.sku ?? null,
+            transactionType: "return_damaged", quantity: damaged, previousStock: prevStock, newStock: prevStock,
+            sourceLocation: null, destinationLocation: "Damaged / for-disposal",
+            reference: rel.projectName || null, purpose: `Damaged return from project (${rel.projectName ?? ""})`,
+            notes: `Damaged return from release #${input.releaseId} → for-disposal`,
+            performedBy: ctx.user.id, performedByName: ctx.user.name || "Unknown", createdAt: now,
+          });
+        }
+        return { itemName: item?.name ?? `#${rel.itemId}`, newStock, newDamagedStock, notReturned: notReturned - good - damaged };
+      });
+
+      await fsAudit(ctx.user.id, ctx.user.name, "create", "project_return", input.releaseId, `Return from release #${input.releaseId}: ${good} good, ${damaged} damaged`);
+      return { success: true, ...outcome };
     }),
     // Warehouse Transfer: stock-out from source + stock-in to destination
     transfer: protectedProcedure.input(z.object({

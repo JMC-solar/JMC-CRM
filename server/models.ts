@@ -143,6 +143,9 @@ export interface InventoryItem {
   sellingPrice: string | null;
   stockOnHand: number;
   stockReserved: number;
+  // Change #2 — damaged items returned from a project land here, NOT in sellable
+  // stockOnHand. A separate "Damaged / for-disposal" shelf. Absent = 0 (old items).
+  stockDamaged?: number;
   reorderLevel: number | null;
   warehouseLocation: string | null;
   createdBy: number | null;
@@ -168,10 +171,39 @@ export interface StockTransaction {
   // and on every non-"Project Use" transaction.
   projectId?: number | null;
   projectName?: string | null;
+  // Change #2 — running return tallies kept ON a "Project Use" release row so a
+  // return can be validated atomically (can't return more than was taken). These
+  // count what has come back; they never change the release's taken `quantity`.
+  // Absent = 0. Only meaningful on a "Project Use" stock_out (a release).
+  returnedGood?: number;
+  returnedDamaged?: number;
+  // On a return's own stock_in row, the release it came back from.
+  releaseId?: number | null;
   accountId: number | null;
   accountName: string | null;
   contactId: number | null;
   contactName: string | null;
+  notes: string | null;
+  createdBy: number | null;
+  createdByName: string | null;
+  createdAt: Date;
+}
+
+/**
+ * Change #2 — one "return from a release" entry. A release (a "Project Use"
+ * stock_out) can have many of these as items dribble back. Good quantity goes
+ * back to sellable stock; damaged goes to the item's for-disposal count. Stored
+ * as its own record so the taken/returned history is never destroyed.
+ */
+export interface ProjectReturn {
+  id: number;
+  releaseId: number;      // the originating stock_transactions row
+  projectId: number;
+  itemId: number;
+  itemName: string | null;
+  sku: string | null;
+  goodQty: number;        // returned to sellable stock
+  damagedQty: number;     // sent to for-disposal, never sellable
   notes: string | null;
   createdBy: number | null;
   createdByName: string | null;

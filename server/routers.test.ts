@@ -697,19 +697,75 @@ describe("inventory/stockTransactions/bom/stockAdjustments/inventoryAudit", () =
       expect(txns[0].projectId ?? null).toBeNull();
     });
 
-    it("listByProject returns only this project's releases, newest first, with item names", async () => {
+    it("listByProject returns only 'Project Use' releases with return tallies, newest first", async () => {
       vi.mocked(firestore.listAll)
         .mockResolvedValueOnce([
-          { id: 2, itemId: 5, projectId: 7, quantity: 4, createdAt: new Date("2024-06-01"), createdByName: "Jodie" },
-          { id: 1, itemId: 6, projectId: 7, quantity: 2, createdAt: new Date("2024-01-01"), createdByName: "Jodie" },
+          { id: 2, itemId: 5, type: "stock_out", purpose: "Project Use", projectId: 7, quantity: 10, returnedGood: 2, returnedDamaged: 1, createdAt: new Date("2024-06-01"), createdByName: "Jodie" },
+          { id: 1, itemId: 6, type: "stock_out", purpose: "Project Use", projectId: 7, quantity: 2, createdAt: new Date("2024-01-01"), createdByName: "Jodie" },
+          // A good-return stock_in carries projectId too — it must be filtered out of the releases list.
+          { id: 3, itemId: 5, type: "stock_in", purpose: "Return from Project", projectId: 7, quantity: 2, createdAt: new Date("2024-07-01"), createdByName: "Jodie" },
         ] as any)
-        .mockResolvedValueOnce([{ id: 5, name: "Panel", sku: "PNL" }, { id: 6, name: "Rail", sku: "RL" }] as any);
+        .mockResolvedValueOnce([{ id: 5, name: "Panel", sku: "PNL" }, { id: 6, name: "Rail", sku: "RL" }] as any)
+        .mockResolvedValueOnce([{ id: 50, releaseId: 2, projectId: 7, goodQty: 2, damagedQty: 1, notes: null, createdAt: new Date("2024-06-02"), createdByName: "Jodie" }] as any);
       const ctx = createAuthContext();
       const caller = appRouter.createCaller(ctx);
       const result = await caller.stockTransactions.listByProject({ projectId: 7 });
       expect(firestore.listAll).toHaveBeenCalledWith("stock_transactions", { where: [["projectId", "==", 7]] });
-      expect(result.map((r: any) => r.id)).toEqual([2, 1]);
-      expect(result[0]).toMatchObject({ itemName: "Panel", sku: "PNL", quantity: 4 });
+      expect(result.map((r: any) => r.id)).toEqual([2, 1]); // stock_in #3 excluded
+      expect(result[0]).toMatchObject({ itemName: "Panel", sku: "PNL", taken: 10, returnedGood: 2, returnedDamaged: 1, notReturned: 7 });
+      expect(result[0].returns).toHaveLength(1);
+    });
+
+    // Change #2 — returns against a release.
+    it("createReturn puts good back to sellable stock, damaged into for-disposal, and tallies the release", async () => {
+      const { db, store } = createFakeFirestore({
+        inventory_items: { "5": { id: 5, name: "Panel", sku: "PNL", stockOnHand: 80 } },
+        stock_transactions: { "100": { id: 100, itemId: 5, type: "stock_out", purpose: "Project Use", projectId: 7, projectName: "Rodrigo 6kW", quantity: 20 } },
+      });
+      vi.mocked(firestore.fdb).mockReturnValue(db);
+      const ctx = createAuthContext("staff");
+      const caller = appRouter.createCaller(ctx);
+      const res = await caller.stockTransactions.createReturn({ releaseId: 100, goodQty: 5, damagedQty: 2 });
+      expect(res).toMatchObject({ newStock: 85, newDamagedStock: 2, notReturned: 13 });
+
+      const item = dumpColl(store, "inventory_items").find((i: any) => i.id === 5);
+      expect(item?.stockOnHand).toBe(85);     // only GOOD re-enters sellable stock
+      expect(item?.stockDamaged).toBe(2);      // damaged → for-disposal, separate
+      const release = dumpColl(store, "stock_transactions").find((t: any) => t.id === 100);
+      expect(release).toMatchObject({ quantity: 20, returnedGood: 5, returnedDamaged: 2 }); // taken untouched
+      const returns = dumpColl(store, "project_returns");
+      expect(returns).toHaveLength(1);
+      expect(returns[0]).toMatchObject({ releaseId: 100, goodQty: 5, damagedQty: 2 });
+      // A stock_in ledger row for the good quantity; damaged leaves sellable stock unchanged.
+      const stockIns = dumpColl(store, "stock_transactions").filter((t: any) => t.type === "stock_in");
+      expect(stockIns).toHaveLength(1);
+      expect(stockIns[0]).toMatchObject({ quantity: 5, purpose: "Return from Project" });
+      const damagedAudit = dumpColl(store, "inventory_audit_log").find((a: any) => a.transactionType === "return_damaged");
+      expect(damagedAudit).toMatchObject({ quantity: 2, previousStock: 80, newStock: 80 });
+    });
+
+    it("createReturn refuses returning more than is still out, leaving stock untouched", async () => {
+      const { db, store } = createFakeFirestore({
+        inventory_items: { "5": { id: 5, name: "Panel", sku: "PNL", stockOnHand: 85 } },
+        stock_transactions: { "100": { id: 100, itemId: 5, type: "stock_out", purpose: "Project Use", projectId: 7, quantity: 20, returnedGood: 5, returnedDamaged: 2 } },
+      });
+      vi.mocked(firestore.fdb).mockReturnValue(db);
+      const ctx = createAuthContext("staff");
+      const caller = appRouter.createCaller(ctx);
+      await expect(caller.stockTransactions.createReturn({ releaseId: 100, goodQty: 14, damagedQty: 0 })).rejects.toThrow(/still out|13/);
+      const item = dumpColl(store, "inventory_items").find((i: any) => i.id === 5);
+      expect(item?.stockOnHand).toBe(85); // unchanged
+    });
+
+    it("createReturn needs a good or damaged quantity, and only works on a Project Use release", async () => {
+      const ctx = createAuthContext("staff");
+      const caller = appRouter.createCaller(ctx);
+      await expect(caller.stockTransactions.createReturn({ releaseId: 100, goodQty: 0, damagedQty: 0 })).rejects.toThrow(/good or damaged/i);
+      const { db } = createFakeFirestore({
+        stock_transactions: { "101": { id: 101, itemId: 5, type: "stock_out", purpose: "Stock Out", projectId: null, quantity: 5 } },
+      });
+      vi.mocked(firestore.fdb).mockReturnValue(db);
+      await expect(caller.stockTransactions.createReturn({ releaseId: 101, goodQty: 1, damagedQty: 0 })).rejects.toThrow(/Project Use release/i);
     });
 
     it("transfer throws when quantity exceeds current stock", async () => {
