@@ -99,6 +99,35 @@ export default function ProjectDetail() {
   // Change #1 — "Project Use" stock-outs tagged to this project (read-only; no totals).
   const { data: projectUseReleases } = trpc.stockTransactions.listByProject.useQuery({ projectId });
 
+  // Change #5 — one money-free view of every material that went out for this
+  // project, from BOTH sources: billing inventory lines (deducted via reconcile,
+  // held in materialsIssued) and "Project Use" releases. If the SAME item shows
+  // up in both, it may have been counted twice — we flag it as a reminder only,
+  // never blocking anything. No price or total is involved here.
+  const combinedMaterials = useMemo(() => {
+    type Row = { itemId: number; name: string; sku: string | null; billedQty: number; releasedTaken: number; releasedNet: number };
+    const map = new Map<number, Row>();
+    const get = (id: number, name: string, sku: string | null): Row => {
+      let e = map.get(id);
+      if (!e) { e = { itemId: id, name, sku, billedQty: 0, releasedTaken: 0, releasedNet: 0 }; map.set(id, e); }
+      return e;
+    };
+    for (const m of ((project as any)?.materialsIssued ?? [])) {
+      if (m?.itemId == null) continue;
+      const e = get(m.itemId, m.itemName || m.sku || `Item #${m.itemId}`, m.sku ?? null);
+      e.billedQty += Number(m.quantity || 0);
+    }
+    for (const r of (projectUseReleases ?? [])) {
+      if ((r as any)?.itemId == null) continue;
+      const e = get((r as any).itemId, (r as any).itemName || (r as any).sku || `Item #${(r as any).itemId}`, (r as any).sku ?? null);
+      e.releasedTaken += Number((r as any).taken || 0);
+      e.releasedNet += Number((r as any).notReturned || 0);
+    }
+    const rows = Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
+    const conflicts = rows.filter((e) => e.billedQty > 0 && e.releasedTaken > 0);
+    return { rows, conflicts };
+  }, [project, projectUseReleases]);
+
   // Surface inventory changes from a materials reconcile: refresh stock views and
   // warn (don't block) if any item was driven below zero.
   const notifyMaterials = (m: any) => {
@@ -377,6 +406,56 @@ export default function ProjectDetail() {
                       ))}
                     </tbody>
                   </table>
+                </div>
+              )}
+            </CardContent>
+          </Card>
+
+          {/* Change #5 — combined, money-free view of all materials used for this
+              project, with a double-deduction reminder (warn only, never blocks). */}
+          <Card className="bg-card border-border mt-6">
+            <CardHeader><CardTitle className="text-foreground text-lg">Materials Used — All Sources</CardTitle></CardHeader>
+            <CardContent>
+              <p className="text-xs text-muted-foreground mb-3">Everything that left stock for this project, from both the billing (measured extras) and “Project Use” releases. Quantities only — no prices here.</p>
+              {combinedMaterials.conflicts.length > 0 && (
+                <div className="mb-3 rounded-md border border-orange-500/40 bg-orange-500/10 p-3 text-sm">
+                  <p className="font-medium text-orange-400">⚠ Possible double-count — please check</p>
+                  <p className="text-xs text-muted-foreground mt-1">
+                    {combinedMaterials.conflicts.map((c) => c.name).join(", ")} {combinedMaterials.conflicts.length === 1 ? "appears" : "appear"} both on the billing and as a Project Use release. If the same items were really used only once, make sure they aren’t counted twice. This is only a reminder — nothing is blocked or changed.
+                  </p>
+                </div>
+              )}
+              {combinedMaterials.rows.length === 0 ? (
+                <p className="text-sm text-muted-foreground">No materials recorded for this project yet.</p>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full">
+                    <thead>
+                      <tr className="border-b border-border">
+                        <th className="text-left py-2 px-3 text-xs font-medium text-muted-foreground">Item</th>
+                        <th className="text-right py-2 px-3 text-xs font-medium text-muted-foreground">On billing</th>
+                        <th className="text-right py-2 px-3 text-xs font-medium text-muted-foreground">Project Use taken</th>
+                        <th className="text-right py-2 px-3 text-xs font-medium text-muted-foreground">Project Use still out</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {combinedMaterials.rows.map((e) => {
+                        const both = e.billedQty > 0 && e.releasedTaken > 0;
+                        return (
+                          <tr key={e.itemId} className={`border-b border-border/50 ${both ? "bg-orange-500/5" : ""}`}>
+                            <td className="py-2 px-3 text-sm text-foreground">
+                              {both && <span title="On billing and Project Use">⚠ </span>}
+                              {e.name}{e.sku ? <span className="text-muted-foreground"> ({e.sku})</span> : null}
+                            </td>
+                            <td className="py-2 px-3 text-sm text-right text-foreground">{e.billedQty || "—"}</td>
+                            <td className="py-2 px-3 text-sm text-right text-foreground">{e.releasedTaken || "—"}</td>
+                            <td className="py-2 px-3 text-sm text-right text-foreground">{e.releasedTaken ? e.releasedNet : "—"}</td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                  <p className="text-[11px] text-muted-foreground mt-2">“On billing” = inventory items on this project’s billing (deducted when saved). “Project Use” = items released via a Project Use stock-out; “still out” is after any returns.</p>
                 </div>
               )}
             </CardContent>
