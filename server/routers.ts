@@ -1312,6 +1312,7 @@ export const appRouter = router({
       reference: z.string().optional(), notes: z.string().optional(),
       purpose: z.string().optional(), purposeOptionId: z.number().optional(),
       purposeRefId: z.number().optional(), purposeRefName: z.string().optional(),
+      projectId: z.number().optional(),
       accountId: z.number().optional(), accountName: z.string().optional(),
       contactId: z.number().optional(), contactName: z.string().optional(),
       sourceLocation: z.string().optional(), destinationLocation: z.string().optional(),
@@ -1319,6 +1320,20 @@ export const appRouter = router({
       // Only admin can do adjustments directly
       if (input.type === 'adjustment' && ctx.user.role !== 'admin') {
         throw new Error("Only admin can perform stock adjustments");
+      }
+
+      // Change #1 — "Project Use" releases must name the project they're for, so
+      // they can be traced. Enforced on the SERVER (not just the form) so the rule
+      // can't be skipped. The link is a label: it does NOT alter stock or any total.
+      // Resolve the project name server-side rather than trusting the client.
+      let projectId: number | null = null;
+      let projectName: string | null = null;
+      if (input.type === "stock_out" && input.purpose === "Project Use") {
+        if (input.projectId == null) throw new Error("Please choose which project this Project Use release is for.");
+        const project = await fsGetById<Project>("projects", input.projectId);
+        if (!project) throw new Error("Selected project was not found.");
+        projectId = project.id;
+        projectName = project.name;
       }
 
       const txnId = await fsAllocateIds("stock_transactions");
@@ -1340,6 +1355,7 @@ export const appRouter = router({
           reference: input.reference ?? null, purpose: input.purpose ?? null,
           purposeOptionId: input.purposeOptionId ?? null,
           purposeRefId: input.purposeRefId ?? null, purposeRefName: input.purposeRefName ?? null,
+          projectId, projectName,
           accountId: input.accountId ?? null, accountName: input.accountName ?? null,
           contactId: input.contactId ?? null, contactName: input.contactName ?? null,
           notes: input.notes ?? null,
@@ -1374,6 +1390,19 @@ export const appRouter = router({
 
       await fsAudit(ctx.user.id, ctx.user.name, "create", "stock_transaction", input.itemId, `${input.type} x${input.quantity} for item #${input.itemId}${input.purpose ? ` (${input.purpose})` : ''}`);
       return { success: true };
+    }),
+    // Change #1 — read-only list of a project's "Project Use" releases, for the
+    // project page. Shows item, quantity and date only; it adds to NO total and
+    // changes nothing. Pre-change releases (no projectId) never appear here.
+    listByProject: protectedProcedure.input(z.object({ projectId: z.number() })).query(async ({ input }) => {
+      const [rows, items] = await Promise.all([
+        fsListAll<StockTransaction>("stock_transactions", { where: [["projectId", "==", input.projectId]] }),
+        fsListAll<InventoryItem>("inventory_items"),
+      ]);
+      const itemMap = new Map(items.map(i => [i.id, i]));
+      return rows
+        .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
+        .map(t => ({ id: t.id, itemId: t.itemId, itemName: itemMap.get(t.itemId)?.name ?? null, sku: itemMap.get(t.itemId)?.sku ?? null, quantity: t.quantity, createdAt: t.createdAt, createdByName: t.createdByName }));
     }),
     // Warehouse Transfer: stock-out from source + stock-in to destination
     transfer: protectedProcedure.input(z.object({

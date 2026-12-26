@@ -161,6 +161,13 @@ export interface StockTransaction {
   purposeOptionId: number | null;
   purposeRefId: number | null;
   purposeRefName: string | null;
+  // Dedicated project link for "Project Use" stock-outs (Change #1 — project
+  // traceability). Kept SEPARATE from the polymorphic purposeRefId so a release
+  // can be traced to the exact project without ambiguity. A label only: it never
+  // changes stock, price, billing or any total. Absent on all pre-existing rows
+  // and on every non-"Project Use" transaction.
+  projectId?: number | null;
+  projectName?: string | null;
   accountId: number | null;
   accountName: string | null;
   contactId: number | null;
