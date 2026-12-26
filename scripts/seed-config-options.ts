@@ -18,7 +18,10 @@ import type { ConfigOption } from "../server/models";
 
 const DEFAULTS: Record<string, string[]> = {
   payment_method: ["Cash", "Check", "Bank Transfer"],
-  withdrawal_purpose: ["Retail Sale"],
+  // "Internal Use" is a first-class purpose (Change #4): items taken for the
+  // business/owner, not sold or billed. The Stock Out form also injects it if
+  // it isn't present, so it works even before this seed runs.
+  withdrawal_purpose: ["Retail Sale", "Internal Use"],
 };
 
 async function seedConfigOptions(): Promise<void> {

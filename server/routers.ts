@@ -1314,6 +1314,7 @@ export const appRouter = router({
       purpose: z.string().optional(), purposeOptionId: z.number().optional(),
       purposeRefId: z.number().optional(), purposeRefName: z.string().optional(),
       projectId: z.number().optional(),
+      internalUseWho: z.string().optional(), internalUseWhy: z.string().optional(),
       accountId: z.number().optional(), accountName: z.string().optional(),
       contactId: z.number().optional(), contactName: z.string().optional(),
       sourceLocation: z.string().optional(), destinationLocation: z.string().optional(),
@@ -1337,6 +1338,20 @@ export const appRouter = router({
         projectName = project.name;
       }
 
+      // Change #4 — "Internal Use" releases (items taken for the business/owner —
+      // office use, tools, a warranty spare — not sold and not billed to anyone)
+      // must record WHO took it and WHY. Enforced on the SERVER so the rule can't
+      // be skipped. This touches NO billing or payment; it only labels the stock
+      // movement. We store a readable "why — who" as purposeRefName for the logs.
+      let internalRefName: string | null = null;
+      if (input.type === "stock_out" && input.purpose === "Internal Use") {
+        const who = (input.internalUseWho ?? "").trim();
+        const why = (input.internalUseWhy ?? "").trim();
+        if (!who) throw new Error("Internal Use needs the name of who took the item.");
+        if (!why) throw new Error("Internal Use needs a reason (why it was taken).");
+        internalRefName = `${why} — ${who}`;
+      }
+
       const txnId = await fsAllocateIds("stock_transactions");
       const auditId = await fsAllocateIds("inventory_audit_log");
       const now = new Date();
@@ -1355,7 +1370,7 @@ export const appRouter = router({
           itemId: input.itemId, type: input.type, quantity: input.quantity,
           reference: input.reference ?? null, purpose: input.purpose ?? null,
           purposeOptionId: input.purposeOptionId ?? null,
-          purposeRefId: input.purposeRefId ?? null, purposeRefName: input.purposeRefName ?? null,
+          purposeRefId: input.purposeRefId ?? null, purposeRefName: internalRefName ?? input.purposeRefName ?? null,
           projectId, projectName,
           accountId: input.accountId ?? null, accountName: input.accountName ?? null,
           contactId: input.contactId ?? null, contactName: input.contactName ?? null,
