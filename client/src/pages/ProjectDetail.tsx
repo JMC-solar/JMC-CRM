@@ -123,6 +123,30 @@ export default function ProjectDetail() {
     onError: (err: any) => toast.error(err.message),
   });
 
+  // Change #2 — recording a return from a "Project Use" release.
+  const [returningRelease, setReturningRelease] = useState<any>(null);
+  const [returnGood, setReturnGood] = useState("");
+  const [returnDamaged, setReturnDamaged] = useState("");
+  const [returnNotes, setReturnNotes] = useState("");
+  const createReturnMutation = trpc.stockTransactions.createReturn.useMutation({
+    onSuccess: () => {
+      toast.success("Return recorded");
+      setReturningRelease(null);
+      setReturnGood(""); setReturnDamaged(""); setReturnNotes("");
+      utils.stockTransactions.listByProject.invalidate({ projectId });
+    },
+    onError: (err: any) => toast.error(err.message),
+  });
+  const submitReturn = () => {
+    const good = returnGood ? parseFloat(returnGood) : 0;
+    const damaged = returnDamaged ? parseFloat(returnDamaged) : 0;
+    if (!(good > 0) && !(damaged > 0)) { toast.error("Enter a good or damaged quantity"); return; }
+    if (good < 0 || damaged < 0) { toast.error("Quantities can't be negative"); return; }
+    const stillOut = Number(returningRelease?.notReturned ?? 0);
+    if (good + damaged > stillOut) { toast.error(`Only ${stillOut} of this release is still out`); return; }
+    createReturnMutation.mutate({ releaseId: returningRelease.id, goodQty: good, damagedQty: damaged, notes: returnNotes || undefined });
+  };
+
   /** Seed the dialog from the project: resolve its linked contact, prefill the address. */
   const openEditDialog = () => {
     const linked = project?.contactId ? contactOptions.find((c) => c.id === project.contactId) ?? null : null;
@@ -315,17 +339,40 @@ export default function ProjectDetail() {
                       <tr className="border-b border-border">
                         <th className="text-left py-2 px-3 text-xs font-medium text-muted-foreground">Date</th>
                         <th className="text-left py-2 px-3 text-xs font-medium text-muted-foreground">Item</th>
-                        <th className="text-right py-2 px-3 text-xs font-medium text-muted-foreground">Qty</th>
-                        <th className="text-left py-2 px-3 text-xs font-medium text-muted-foreground">Released By</th>
+                        <th className="text-right py-2 px-3 text-xs font-medium text-muted-foreground">Taken</th>
+                        <th className="text-right py-2 px-3 text-xs font-medium text-muted-foreground">Returned good</th>
+                        <th className="text-right py-2 px-3 text-xs font-medium text-muted-foreground">Damaged</th>
+                        <th className="text-right py-2 px-3 text-xs font-medium text-muted-foreground">Not returned</th>
+                        <th className="text-right py-2 px-3 text-xs font-medium text-muted-foreground"></th>
                       </tr>
                     </thead>
                     <tbody>
                       {projectUseReleases.map((r: any) => (
                         <tr key={r.id} className="border-b border-border/50">
-                          <td className="py-2 px-3 text-sm text-muted-foreground">{new Date(r.createdAt).toLocaleDateString()}</td>
-                          <td className="py-2 px-3 text-sm text-foreground">{r.itemName || `Item #${r.itemId}`}{r.sku ? <span className="text-muted-foreground"> ({r.sku})</span> : null}</td>
-                          <td className="py-2 px-3 text-sm text-right text-foreground font-medium">{r.quantity}</td>
-                          <td className="py-2 px-3 text-sm text-muted-foreground">{r.createdByName || "-"}</td>
+                          <td className="py-2 px-3 text-sm text-muted-foreground align-top">{new Date(r.createdAt).toLocaleDateString()}</td>
+                          <td className="py-2 px-3 text-sm text-foreground align-top">
+                            {r.itemName || `Item #${r.itemId}`}{r.sku ? <span className="text-muted-foreground"> ({r.sku})</span> : null}
+                            {r.returns && r.returns.length > 0 && (
+                              <div className="mt-1 space-y-0.5">
+                                {r.returns.map((ret: any) => (
+                                  <div key={ret.id} className="text-xs text-muted-foreground">
+                                    ↩ {new Date(ret.createdAt).toLocaleDateString()}: {ret.goodQty > 0 ? `${ret.goodQty} good` : ""}{ret.goodQty > 0 && ret.damagedQty > 0 ? ", " : ""}{ret.damagedQty > 0 ? `${ret.damagedQty} damaged` : ""}{ret.notes ? ` — ${ret.notes}` : ""}
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </td>
+                          <td className="py-2 px-3 text-sm text-right text-foreground font-medium align-top">{r.taken}</td>
+                          <td className="py-2 px-3 text-sm text-right text-green-400 align-top">{r.returnedGood || 0}</td>
+                          <td className="py-2 px-3 text-sm text-right text-orange-400 align-top">{r.returnedDamaged || 0}</td>
+                          <td className="py-2 px-3 text-sm text-right text-foreground align-top">{r.notReturned}</td>
+                          <td className="py-2 px-3 text-right align-top">
+                            {r.notReturned > 0 && (
+                              <Button size="sm" variant="outline" className="border-border h-7 text-xs" onClick={() => { setReturningRelease(r); setReturnGood(""); setReturnDamaged(""); setReturnNotes(""); }}>
+                                Return items
+                              </Button>
+                            )}
+                          </td>
                         </tr>
                       ))}
                     </tbody>
@@ -390,6 +437,41 @@ export default function ProjectDetail() {
           <ReceiptHistorySection projectId={projectId} />
         </TabsContent>
       </Tabs>
+
+      {/* Change #2 — Return items from a Project Use release */}
+      <Dialog open={!!returningRelease} onOpenChange={(open) => { if (!open) setReturningRelease(null); }}>
+        <DialogContent className="max-w-md bg-card border-border">
+          <DialogHeader><DialogTitle className="text-foreground">Return items to warehouse</DialogTitle></DialogHeader>
+          {returningRelease && (
+            <div className="space-y-4">
+              <div className="text-sm text-muted-foreground">
+                <span className="text-foreground font-medium">{returningRelease.itemName || `Item #${returningRelease.itemId}`}</span>
+                {returningRelease.sku ? ` (${returningRelease.sku})` : ""} · taken {returningRelease.taken} · <span className="text-foreground">{returningRelease.notReturned} still out</span>
+              </div>
+              <div className="grid grid-cols-2 gap-4">
+                <div>
+                  <Label>Returned good</Label>
+                  <Input type="number" min="0" step="any" value={returnGood} onChange={(e) => setReturnGood(e.target.value)} placeholder="0" className="bg-input border-border" />
+                  <p className="text-xs text-muted-foreground mt-1">Back to sellable stock.</p>
+                </div>
+                <div>
+                  <Label>Returned damaged</Label>
+                  <Input type="number" min="0" step="any" value={returnDamaged} onChange={(e) => setReturnDamaged(e.target.value)} placeholder="0" className="bg-input border-border" />
+                  <p className="text-xs text-muted-foreground mt-1">To for-disposal, not sellable.</p>
+                </div>
+              </div>
+              <div>
+                <Label>Notes (optional)</Label>
+                <Textarea value={returnNotes} onChange={(e) => setReturnNotes(e.target.value)} placeholder="e.g. 1 panel cracked in transit" className="bg-input border-border" rows={2} />
+              </div>
+              <p className="text-xs text-muted-foreground">You can record more than one return as items come back. You can’t return more than the {returningRelease.notReturned} still out.</p>
+              <Button onClick={submitReturn} disabled={createReturnMutation.isPending} className="w-full bg-primary text-primary-foreground">
+                {createReturnMutation.isPending ? "Recording..." : "Record return"}
+              </Button>
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
 
       {/* Update Stage Dialog */}
       <Dialog open={isStageDialogOpen} onOpenChange={setIsStageDialogOpen}>

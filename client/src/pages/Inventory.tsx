@@ -347,6 +347,9 @@ export default function Inventory() {
                 ) : undefined,
               },
               { label: "Reserved Stock", value: viewingItem?.stockReserved },
+              { label: "Damaged / for-disposal", value: viewingItem?.stockDamaged ? (
+                  <span className="text-orange-400 font-medium">{viewingItem.stockDamaged}</span>
+                ) : undefined, hidden: !viewingItem?.stockDamaged },
               { label: "Reorder Level", value: viewingItem?.reorderLevel },
               { label: "Purchase Price", value: viewingItem ? formatPHP(viewingItem.purchasePrice, true) : undefined },
               { label: "Selling Price", value: viewingItem ? formatPHP(viewingItem.sellingPrice, true) : undefined },
