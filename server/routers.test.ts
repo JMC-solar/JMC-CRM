@@ -652,6 +652,66 @@ describe("inventory/stockTransactions/bom/stockAdjustments/inventoryAudit", () =
       await expect(caller.stockTransactions.create({ itemId: 1, type: "adjustment", quantity: 1 })).rejects.toThrow(/admin/i);
     });
 
+    // Change #1 — a "Project Use" stock-out must name its project, and stores the
+    // link as a label without changing how much stock moves.
+    it("create ('Project Use' stock_out) stores the project link and deducts stock exactly", async () => {
+      const { db, store } = createFakeFirestore({
+        inventory_items: { "1": { id: 1, name: "Panel", sku: "PNL", stockOnHand: 20 } },
+      });
+      vi.mocked(firestore.fdb).mockReturnValue(db);
+      // The project the release is tagged to (looked up server-side for its name).
+      vi.mocked(firestore.getById).mockResolvedValueOnce({ id: 7, name: "Rodrigo 6kW Hybrid" } as any);
+      const ctx = createAuthContext("staff");
+      const caller = appRouter.createCaller(ctx);
+      await caller.stockTransactions.create({ itemId: 1, type: "stock_out", quantity: 10, purpose: "Project Use", projectId: 7 });
+
+      // Stock dropped by exactly 10 — the project link does not change the math.
+      const item = dumpColl(store, "inventory_items").find((i: any) => i.id === 1);
+      expect(item?.stockOnHand).toBe(10);
+      const txns = dumpColl(store, "stock_transactions");
+      expect(txns).toHaveLength(1);
+      expect(txns[0]).toMatchObject({ type: "stock_out", quantity: 10, projectId: 7, projectName: "Rodrigo 6kW Hybrid" });
+    });
+
+    it("create ('Project Use' stock_out) is refused when no project is chosen, and touches no stock", async () => {
+      const ctx = createAuthContext("staff");
+      const caller = appRouter.createCaller(ctx);
+      await expect(
+        caller.stockTransactions.create({ itemId: 1, type: "stock_out", quantity: 10, purpose: "Project Use" })
+      ).rejects.toThrow(/which project/i);
+      expect(firestore.fdb).not.toHaveBeenCalled();
+    });
+
+    it("create (ordinary stock_out, not 'Project Use') still works without a project", async () => {
+      const { db, store } = createFakeFirestore({
+        inventory_items: { "1": { id: 1, name: "Breaker", sku: "BRK", stockOnHand: 8 } },
+      });
+      vi.mocked(firestore.fdb).mockReturnValue(db);
+      const ctx = createAuthContext("staff");
+      const caller = appRouter.createCaller(ctx);
+      await caller.stockTransactions.create({ itemId: 1, type: "stock_out", quantity: 3, purpose: "Stock Out" });
+      const item = dumpColl(store, "inventory_items").find((i: any) => i.id === 1);
+      expect(item?.stockOnHand).toBe(5);
+      const txns = dumpColl(store, "stock_transactions");
+      expect(txns[0]).toMatchObject({ type: "stock_out", quantity: 3 });
+      expect(txns[0].projectId ?? null).toBeNull();
+    });
+
+    it("listByProject returns only this project's releases, newest first, with item names", async () => {
+      vi.mocked(firestore.listAll)
+        .mockResolvedValueOnce([
+          { id: 2, itemId: 5, projectId: 7, quantity: 4, createdAt: new Date("2024-06-01"), createdByName: "Jodie" },
+          { id: 1, itemId: 6, projectId: 7, quantity: 2, createdAt: new Date("2024-01-01"), createdByName: "Jodie" },
+        ] as any)
+        .mockResolvedValueOnce([{ id: 5, name: "Panel", sku: "PNL" }, { id: 6, name: "Rail", sku: "RL" }] as any);
+      const ctx = createAuthContext();
+      const caller = appRouter.createCaller(ctx);
+      const result = await caller.stockTransactions.listByProject({ projectId: 7 });
+      expect(firestore.listAll).toHaveBeenCalledWith("stock_transactions", { where: [["projectId", "==", 7]] });
+      expect(result.map((r: any) => r.id)).toEqual([2, 1]);
+      expect(result[0]).toMatchObject({ itemName: "Panel", sku: "PNL", quantity: 4 });
+    });
+
     it("transfer throws when quantity exceeds current stock", async () => {
       vi.mocked(firestore.getById).mockResolvedValueOnce({ id: 1, stockOnHand: 3 } as any);
       const ctx = createAuthContext();

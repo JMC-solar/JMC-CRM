@@ -29,6 +29,11 @@ export default function StockTransactions() {
   const [purposeOptionId, setPurposeOptionId] = useState("");
   const [opportunityId, setOpportunityId] = useState("");
   const [purposeRefName, setPurposeRefName] = useState("");
+  // Change #1 — "Project Use" releases must be tied to a real project.
+  const [selectedProjectId, setSelectedProjectId] = useState<number | undefined>();
+  const [selectedProjectName, setSelectedProjectName] = useState("");
+  const [projectSearch, setProjectSearch] = useState("");
+  const [showProjectDropdown, setShowProjectDropdown] = useState(false);
   // Stock-out may be attributed to either a business account OR a contact (exclusive), or neither.
   const [attributeType, setAttributeType] = useState<"" | "account" | "contact">("");
   const [selectedAccountId, setSelectedAccountId] = useState<number | undefined>();
@@ -51,6 +56,11 @@ export default function StockTransactions() {
   // Stock-in and stock-out each pull their purpose list from a different admin-managed category.
   const purposeOptions = txType === "stock_in" ? stockInPurposeOptions : withdrawalPurposeOptions;
   const { data: opportunities } = trpc.opportunities.list.useQuery({ search: "" });
+  // All projects (incl. completed) so staff can attach a release to older jobs too.
+  const { data: projectsList } = trpc.projects.list.useQuery({ search: projectSearch });
+  // Which purpose is currently chosen (by its config row), and whether it's "Project Use".
+  const selectedPurposeValue = purposeOptions?.find((o: any) => String(o.id) === purposeOptionId)?.value;
+  const isProjectUse = txType === "stock_out" && selectedPurposeValue === "Project Use";
   const { data: accountsList } = trpc.accounts.listAll.useQuery();
   const filteredAccounts = useMemo(() => {
     if (!accountsList || accountSearch.length < 1) return accountsList || [];
@@ -66,6 +76,7 @@ export default function StockTransactions() {
 
   const clearAccount = () => { setSelectedAccountId(undefined); setSelectedAccountName(""); setAccountSearch(""); };
   const clearContact = () => { setSelectedContactId(undefined); setSelectedContactName(""); setContactSearch(""); };
+  const clearProject = () => { setSelectedProjectId(undefined); setSelectedProjectName(""); setProjectSearch(""); };
 
   const resetStockOutFields = () => {
     setPurposeOptionId("");
@@ -74,6 +85,7 @@ export default function StockTransactions() {
     setAttributeType("");
     clearAccount();
     clearContact();
+    clearProject();
   };
 
   const createMutation = trpc.stockTransactions.create.useMutation({
@@ -98,13 +110,20 @@ export default function StockTransactions() {
       payload.purposeOptionId = parseInt(purposeOptionId);
       payload.purpose = option?.value;
 
-      // An opportunity link wins over free-text details — both would write purposeRefName.
-      const linkedOpp = opportunities?.find((o: any) => String(o.id) === opportunityId);
-      if (linkedOpp) {
-        payload.purposeRefId = linkedOpp.id;
-        payload.purposeRefName = linkedOpp.title;
-      } else if (purposeRefName) {
-        payload.purposeRefName = purposeRefName;
+      // Change #1 — a "Project Use" withdrawal must name its project. The project
+      // picker replaces the opportunity/free-text link for this purpose only.
+      if (option?.value === "Project Use" && type === "stock_out") {
+        if (!selectedProjectId) { toast.error("Please choose which project this release is for"); return; }
+        payload.projectId = selectedProjectId;
+      } else {
+        // An opportunity link wins over free-text details — both would write purposeRefName.
+        const linkedOpp = opportunities?.find((o: any) => String(o.id) === opportunityId);
+        if (linkedOpp) {
+          payload.purposeRefId = linkedOpp.id;
+          payload.purposeRefName = linkedOpp.title;
+        } else if (purposeRefName) {
+          payload.purposeRefName = purposeRefName;
+        }
       }
 
       if (attributeType === "account" && selectedAccountId) {
@@ -165,7 +184,49 @@ export default function StockTransactions() {
                     </select>
                   </div>
 
-                  {purposeOptionId && (
+                  {purposeOptionId && (isProjectUse ? (
+                    <div>
+                      <Label>Project *</Label>
+                      <div className="relative">
+                        <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+                        <Input
+                          value={projectSearch}
+                          onChange={(e) => {
+                            setProjectSearch(e.target.value);
+                            if (!e.target.value) { setSelectedProjectId(undefined); setSelectedProjectName(""); }
+                            setShowProjectDropdown(true);
+                          }}
+                          onFocus={() => setShowProjectDropdown(true)}
+                          onBlur={() => setTimeout(() => setShowProjectDropdown(false), 200)}
+                          placeholder="Search projects by name or customer..."
+                          className="bg-input border-border pl-9"
+                        />
+                        {showProjectDropdown && (
+                          <div className="absolute z-50 top-full mt-1 w-full bg-popover border border-border rounded-md shadow-lg max-h-48 overflow-y-auto">
+                            {(projectsList || []).length === 0 ? (
+                              <div className="px-3 py-2 text-sm text-muted-foreground">No matching projects</div>
+                            ) : (projectsList || []).map((p: any) => (
+                              <div
+                                key={p.id}
+                                className="px-3 py-2 hover:bg-muted/50 cursor-pointer text-sm"
+                                onMouseDown={() => {
+                                  setSelectedProjectId(p.id);
+                                  setSelectedProjectName(p.name);
+                                  setProjectSearch(p.name);
+                                  setShowProjectDropdown(false);
+                                }}
+                              >
+                                <div className="font-medium text-foreground">{p.name}</div>
+                                <div className="text-xs text-muted-foreground">{p.customerName || "No customer"} · #{p.id}{p.stage === "completed" ? " · completed" : ""}</div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                      {selectedProjectId && <p className="text-xs text-blue-400 mt-1">Linked to: {selectedProjectName} (#{selectedProjectId})</p>}
+                      <p className="text-xs text-muted-foreground mt-1">This only tags the release to the project — it does not change stock, price, or any total.</p>
+                    </div>
+                  ) : (
                     <>
                       <div>
                         <Label>Link to Project / Opportunity (optional)</Label>
@@ -184,7 +245,7 @@ export default function StockTransactions() {
                         </div>
                       )}
                     </>
-                  )}
+                  ))}
 
                   {/* Attribution — stock-out may be linked to a business account OR a contact (exclusive), or neither */}
                   <div>
@@ -361,7 +422,7 @@ export default function StockTransactions() {
                       <td className="p-4 text-foreground font-medium">{tx.type === "stock_out" ? `-${tx.quantity}` : `+${tx.quantity}`}</td>
                       <td className="p-4 text-sm text-muted-foreground">
                         {tx.purpose ? (
-                          <span>{tx.purpose}{tx.purposeRefName ? ` – ${tx.purposeRefName}` : ""}</span>
+                          <span>{tx.purpose}{tx.projectName ? ` – ${tx.projectName}` : tx.purposeRefName ? ` – ${tx.purposeRefName}` : ""}</span>
                         ) : "-"}
                       </td>
                       <td className="p-4 text-sm text-muted-foreground">{tx.accountName || tx.contactName || "-"}</td>
@@ -408,6 +469,7 @@ export default function StockTransactions() {
             title: "Purpose & Attribution",
             fields: [
               { label: "Purpose", value: viewingTx?.purpose },
+              { label: "Project", value: viewingTx?.projectName ? `${viewingTx.projectName} (#${viewingTx.projectId})` : undefined, hidden: !viewingTx?.projectName },
               { label: "Linked To", value: viewingTx?.purposeRefName },
               { label: "Business Account", value: viewingTx?.accountName, hidden: !viewingTx?.accountName },
               { label: "Contact", value: viewingTx?.contactName, hidden: !viewingTx?.contactName },

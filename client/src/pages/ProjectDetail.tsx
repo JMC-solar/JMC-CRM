@@ -96,6 +96,8 @@ export default function ProjectDetail() {
   const { data: setupTypes } = trpc.config.getOptions.useQuery({ category: "project_setup_type" });
   const { data: opportunitiesList } = trpc.opportunities.list.useQuery({ search: undefined, status: undefined });
   const { data: quotationsList } = trpc.quotations.list.useQuery();
+  // Change #1 — "Project Use" stock-outs tagged to this project (read-only; no totals).
+  const { data: projectUseReleases } = trpc.stockTransactions.listByProject.useQuery({ projectId });
 
   // Surface inventory changes from a materials reconcile: refresh stock views and
   // warn (don't block) if any item was driven below zero.
@@ -297,6 +299,41 @@ export default function ProjectDetail() {
               </CardContent>
             </Card>
           </div>
+
+          {/* Change #1 — materials released to this project via "Project Use" Stock Out.
+              Read-only, for tracing only; it is NOT part of any price or total. */}
+          <Card className="bg-card border-border mt-6">
+            <CardHeader><CardTitle className="text-foreground text-lg">Project Use Releases</CardTitle></CardHeader>
+            <CardContent>
+              <p className="text-xs text-muted-foreground mb-3">Items taken from stock for this project via a “Project Use” withdrawal. For tracing only — not added to any billing total.</p>
+              {!projectUseReleases || projectUseReleases.length === 0 ? (
+                <p className="text-sm text-muted-foreground">No Project Use releases linked to this project yet.</p>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full">
+                    <thead>
+                      <tr className="border-b border-border">
+                        <th className="text-left py-2 px-3 text-xs font-medium text-muted-foreground">Date</th>
+                        <th className="text-left py-2 px-3 text-xs font-medium text-muted-foreground">Item</th>
+                        <th className="text-right py-2 px-3 text-xs font-medium text-muted-foreground">Qty</th>
+                        <th className="text-left py-2 px-3 text-xs font-medium text-muted-foreground">Released By</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {projectUseReleases.map((r: any) => (
+                        <tr key={r.id} className="border-b border-border/50">
+                          <td className="py-2 px-3 text-sm text-muted-foreground">{new Date(r.createdAt).toLocaleDateString()}</td>
+                          <td className="py-2 px-3 text-sm text-foreground">{r.itemName || `Item #${r.itemId}`}{r.sku ? <span className="text-muted-foreground"> ({r.sku})</span> : null}</td>
+                          <td className="py-2 px-3 text-sm text-right text-foreground font-medium">{r.quantity}</td>
+                          <td className="py-2 px-3 text-sm text-muted-foreground">{r.createdByName || "-"}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </CardContent>
+          </Card>
         </TabsContent>
 
         <TabsContent value="history" className="mt-4">
