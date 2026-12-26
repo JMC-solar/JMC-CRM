@@ -697,6 +697,40 @@ describe("inventory/stockTransactions/bom/stockAdjustments/inventoryAudit", () =
       expect(txns[0].projectId ?? null).toBeNull();
     });
 
+    // Change #4 — "Internal Use" stock-outs must record who + why, stored as a
+    // readable label, and still deduct stock exactly without touching any money.
+    it("create ('Internal Use' stock_out) records who + why and deducts stock exactly", async () => {
+      const { db, store } = createFakeFirestore({
+        inventory_items: { "1": { id: 1, name: "Drill", sku: "DRL", stockOnHand: 6 } },
+      });
+      vi.mocked(firestore.fdb).mockReturnValue(db);
+      const ctx = createAuthContext("staff");
+      const caller = appRouter.createCaller(ctx);
+      await caller.stockTransactions.create({
+        itemId: 1, type: "stock_out", quantity: 1, purpose: "Internal Use",
+        internalUseWho: "Solomon", internalUseWhy: "Tools/equipment",
+      });
+
+      const item = dumpColl(store, "inventory_items").find((i: any) => i.id === 1);
+      expect(item?.stockOnHand).toBe(5);
+      const txns = dumpColl(store, "stock_transactions");
+      expect(txns).toHaveLength(1);
+      expect(txns[0]).toMatchObject({ type: "stock_out", quantity: 1, purpose: "Internal Use", purposeRefName: "Tools/equipment — Solomon" });
+      expect(txns[0].projectId ?? null).toBeNull();
+    });
+
+    it("create ('Internal Use' stock_out) is refused without who or without why, touching no stock", async () => {
+      const ctx = createAuthContext("staff");
+      const caller = appRouter.createCaller(ctx);
+      await expect(
+        caller.stockTransactions.create({ itemId: 1, type: "stock_out", quantity: 1, purpose: "Internal Use", internalUseWhy: "Office use" })
+      ).rejects.toThrow(/who/i);
+      await expect(
+        caller.stockTransactions.create({ itemId: 1, type: "stock_out", quantity: 1, purpose: "Internal Use", internalUseWho: "Solomon" })
+      ).rejects.toThrow(/reason|why/i);
+      expect(firestore.fdb).not.toHaveBeenCalled();
+    });
+
     it("listByProject returns only 'Project Use' releases with return tallies, newest first", async () => {
       vi.mocked(firestore.listAll)
         .mockResolvedValueOnce([

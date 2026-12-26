@@ -34,6 +34,9 @@ export default function StockTransactions() {
   const [selectedProjectName, setSelectedProjectName] = useState("");
   const [projectSearch, setProjectSearch] = useState("");
   const [showProjectDropdown, setShowProjectDropdown] = useState(false);
+  // Change #4 — "Internal Use" releases record who took the item and why (fixed list).
+  const [internalWho, setInternalWho] = useState("");
+  const [internalWhy, setInternalWhy] = useState("");
   // Stock-out may be attributed to either a business account OR a contact (exclusive), or neither.
   const [attributeType, setAttributeType] = useState<"" | "account" | "contact">("");
   const [selectedAccountId, setSelectedAccountId] = useState<number | undefined>();
@@ -53,14 +56,26 @@ export default function StockTransactions() {
   const { data: items } = trpc.inventory.listAll.useQuery();
   const { data: withdrawalPurposeOptions } = trpc.config.getOptions.useQuery({ category: "withdrawal_purpose" });
   const { data: stockInPurposeOptions } = trpc.config.getOptions.useQuery({ category: "stock_in_purpose" });
+  // Change #4 — "Internal Use" is a first-class withdrawal purpose. Make sure it's
+  // always offered, even if an admin hasn't added it in Settings yet (injected
+  // option id -1 = built-in; it carries no config row, just the "Internal Use" label).
+  const withdrawalOptions = useMemo(() => {
+    const base = withdrawalPurposeOptions ?? [];
+    return base.some((o: any) => o.value === "Internal Use")
+      ? base
+      : [...base, { id: -1, value: "Internal Use", _builtin: true }];
+  }, [withdrawalPurposeOptions]);
   // Stock-in and stock-out each pull their purpose list from a different admin-managed category.
-  const purposeOptions = txType === "stock_in" ? stockInPurposeOptions : withdrawalPurposeOptions;
+  const purposeOptions = txType === "stock_in" ? stockInPurposeOptions : withdrawalOptions;
   const { data: opportunities } = trpc.opportunities.list.useQuery({ search: "" });
   // All projects (incl. completed) so staff can attach a release to older jobs too.
   const { data: projectsList } = trpc.projects.list.useQuery({ search: projectSearch });
   // Which purpose is currently chosen (by its config row), and whether it's "Project Use".
   const selectedPurposeValue = purposeOptions?.find((o: any) => String(o.id) === purposeOptionId)?.value;
   const isProjectUse = txType === "stock_out" && selectedPurposeValue === "Project Use";
+  const isInternalUse = txType === "stock_out" && selectedPurposeValue === "Internal Use";
+  // Fixed reasons for an Internal Use release (admins can't free-type these).
+  const INTERNAL_WHY = ["Office use", "Owner use", "Tools/equipment", "Warranty spare", "Other"];
   const { data: accountsList } = trpc.accounts.listAll.useQuery();
   const filteredAccounts = useMemo(() => {
     if (!accountsList || accountSearch.length < 1) return accountsList || [];
@@ -82,6 +97,8 @@ export default function StockTransactions() {
     setPurposeOptionId("");
     setOpportunityId("");
     setPurposeRefName("");
+    setInternalWho("");
+    setInternalWhy("");
     setAttributeType("");
     clearAccount();
     clearContact();
@@ -106,15 +123,23 @@ export default function StockTransactions() {
     };
     if (type === "stock_out" || type === "stock_in") {
       if (!purposeOptionId) { toast.error("Please select a purpose"); return; }
-      const option = purposeOptions?.find((o: any) => String(o.id) === purposeOptionId);
-      payload.purposeOptionId = parseInt(purposeOptionId);
+      const option: any = purposeOptions?.find((o: any) => String(o.id) === purposeOptionId);
       payload.purpose = option?.value;
+      // A built-in purpose (e.g. injected "Internal Use") has no config row, so
+      // don't send a fake option id for it.
+      if (!option?._builtin) payload.purposeOptionId = parseInt(purposeOptionId);
 
       // Change #1 — a "Project Use" withdrawal must name its project. The project
       // picker replaces the opportunity/free-text link for this purpose only.
       if (option?.value === "Project Use" && type === "stock_out") {
         if (!selectedProjectId) { toast.error("Please choose which project this release is for"); return; }
         payload.projectId = selectedProjectId;
+      } else if (option?.value === "Internal Use" && type === "stock_out") {
+        // Change #4 — Internal Use requires who took it + why (fixed list).
+        if (!internalWho.trim()) { toast.error("Please enter who took the item"); return; }
+        if (!internalWhy) { toast.error("Please choose why (the reason)"); return; }
+        payload.internalUseWho = internalWho.trim();
+        payload.internalUseWhy = internalWhy;
       } else {
         // An opportunity link wins over free-text details — both would write purposeRefName.
         const linkedOpp = opportunities?.find((o: any) => String(o.id) === opportunityId);
@@ -226,6 +251,23 @@ export default function StockTransactions() {
                       {selectedProjectId && <p className="text-xs text-blue-400 mt-1">Linked to: {selectedProjectName} (#{selectedProjectId})</p>}
                       <p className="text-xs text-muted-foreground mt-1">This only tags the release to the project — it does not change stock, price, or any total.</p>
                     </div>
+                  ) : isInternalUse ? (
+                    <div className="space-y-4">
+                      <div>
+                        <Label>Who took it *</Label>
+                        <Input value={internalWho} onChange={(e) => setInternalWho(e.target.value)} placeholder="Name of the person (e.g. Solomon)" className="bg-input border-border" />
+                      </div>
+                      <div>
+                        <Label>Why *</Label>
+                        <select value={internalWhy} onChange={(e) => setInternalWhy(e.target.value)} className="w-full rounded-md border border-border bg-input px-3 py-2 text-sm text-foreground">
+                          <option value="">Select a reason...</option>
+                          {INTERNAL_WHY.map((w) => (
+                            <option key={w} value={w}>{w}</option>
+                          ))}
+                        </select>
+                      </div>
+                      <p className="text-xs text-muted-foreground">For items taken for the business or owner — not sold and not billed to anyone. This only records the stock movement; it changes no price, bill, or payment.</p>
+                    </div>
                   ) : (
                     <>
                       <div>
@@ -247,7 +289,9 @@ export default function StockTransactions() {
                     </>
                   ))}
 
-                  {/* Attribution — stock-out may be linked to a business account OR a contact (exclusive), or neither */}
+                  {/* Attribution — stock-out may be linked to a business account OR a contact (exclusive), or neither.
+                      Not shown for Internal Use: nothing is sold or attributed to a customer there. */}
+                  {!isInternalUse && (
                   <div>
                     <Label>Attribute To (optional)</Label>
                     <select
@@ -265,6 +309,7 @@ export default function StockTransactions() {
                       <option value="contact">Contact</option>
                     </select>
                   </div>
+                  )}
 
                   {attributeType === "account" && (
                     <div>
