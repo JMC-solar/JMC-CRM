@@ -1056,3 +1056,96 @@ export interface MaintenanceRequest {
   createdAt: Date;
   updatedAt: Date;
 }
+
+// ---------------------------------------------------------------------------
+// Telegram AI assistant bots (new feature — separate from all CRM figures).
+// These collections only hold the bots' own linking, messages, tasks and
+// logs. Nothing here changes stock, billing, payments or any CRM total; the
+// bots read CRM data and write ONLY to these tables. Built engine-first, then
+// rolled out Wave 1 (master/daniella/jodie) then Wave 2 (geyradie/gil).
+// ---------------------------------------------------------------------------
+
+// The five bots. One per person; "master" is Solomon's.
+export type BotKey = "master" | "daniella" | "jodie" | "geyradie" | "gil";
+
+// The language a bot speaks TO its person (all bots understand EN/TL/Bisaya in).
+export type BotLanguage = "en" | "bisaya";
+
+// Links a single Telegram account to one bot/person via a one-time invite.
+// telegramUserId is null until the person opens their invite link and is then
+// locked to that account; the bot answers only linked accounts.
+export interface BotAccount {
+  id: number;
+  botKey: BotKey;
+  personName: string;          // e.g. "Jodie"
+  language: BotLanguage;       // en for master/daniella/jodie; bisaya for gil/geyradie
+  inviteToken: string;         // random one-time token embedded in the t.me deep link
+  telegramUserId: number | null;   // set on first use of the invite, then fixed
+  telegramUsername: string | null;
+  linked: boolean;
+  linkedAt: Date | null;
+  active: boolean;             // admin can pause a bot without deleting it
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+// Every message in or out, for the logs and for Solomon's summaries.
+export type BotMessageDirection = "in" | "out";
+export type BotMessageKind =
+  | "reminder" | "summary" | "answer" | "reply" | "verify" | "announcement" | "system";
+export interface BotMessage {
+  id: number;
+  botKey: BotKey;
+  direction: BotMessageDirection;
+  kind: BotMessageKind;
+  telegramUserId: number | null;
+  text: string;                // original text (translation, if any, kept separately)
+  translatedText?: string | null; // e.g. Bisaya reply translated to EN for the master bot
+  taskId?: number | null;      // the daily task this relates to, when it does
+  dateKey?: string | null;     // "YYYY-MM-DD" (Asia/Manila) this belongs to
+  createdAt: Date;
+}
+
+// An editable daily checklist item for a bot. Solomon can add/change/remove
+// these by chat with the master bot, so they are DATA, not hardcoded.
+export interface BotDailyTask {
+  id: number;
+  botKey: BotKey;
+  title: string;               // e.g. "Update payments and follow up unpaid customers"
+  detail: string | null;       // longer guidance shown to the person
+  // How the CRM can confirm it was done, when it can (free-text hint used by the
+  // verify step and shown in Solomon's unverified list). null = cannot auto-verify.
+  verifyHint: string | null;
+  active: boolean;
+  sortOrder: number;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+// Per-day state of one task. "unverified" = staff said done but the CRM does
+// not show it yet; only "done" once the CRM confirms (where it can).
+export type BotTaskState =
+  | "pending" | "reminded" | "unverified" | "done" | "no_reply" | "skipped";
+export interface BotTaskStatus {
+  id: number;
+  taskId: number;
+  botKey: BotKey;
+  dateKey: string;             // "YYYY-MM-DD" (Asia/Manila)
+  state: BotTaskState;
+  note: string | null;         // e.g. which project / what is missing
+  remindedAt?: Date | null;
+  updatedAt: Date;
+}
+
+// Editable list of non-working days. Sundays are skipped in code; this holds
+// PH national and Ormoc City local holidays, plus any "no work" date Solomon
+// declares by chat. scope is for the admin's reference only.
+export type BotHolidayScope = "ph" | "ormoc" | "custom";
+export interface BotHoliday {
+  id: number;
+  dateKey: string;             // "YYYY-MM-DD" (Asia/Manila)
+  name: string;
+  scope: BotHolidayScope;
+  active: boolean;
+  createdAt: Date;
+}
