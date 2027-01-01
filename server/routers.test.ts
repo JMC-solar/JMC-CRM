@@ -1,5 +1,6 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { appRouter } from "./routers";
+import { handleTelegramUpdate } from "./telegramWebhook";
 import type { TrpcContext } from "./_core/context";
 
 // The users router is backed by Firestore (server/firestore-users.ts), which
@@ -1080,5 +1081,48 @@ describe("purchaseOrders/quotations/netMeteringPayments/acknowledgements/project
       expect(result.quotationNumber).toMatch(/^SQ-/);
       expect(firestore.insertOne).toHaveBeenCalledWith("special_quotations", expect.objectContaining({ status: "draft", customerName: "Juan Dela Cruz" }));
     });
+  });
+});
+
+describe("telegram bots — account linking", () => {
+  const account = {
+    id: 5, botKey: "jodie", personName: "Jodie", language: "en",
+    botUsername: "JMC_Jodie_bot", inviteToken: "secret-token",
+    telegramUserId: null, telegramUsername: null, linked: false, active: true,
+  };
+  beforeEach(() => { vi.clearAllMocks(); });
+
+  it("/start with the right token links the account and welcomes them", async () => {
+    vi.mocked(firestore.listAll).mockResolvedValueOnce([{ ...account }] as any);
+    const res = await handleTelegramUpdate("jodie", {
+      message: { from: { id: 111, username: "jodie_ph" }, chat: { id: 111 }, text: "/start secret-token" },
+    });
+    expect(firestore.updateOne).toHaveBeenCalledWith(
+      "bot_accounts", 5, expect.objectContaining({ telegramUserId: 111, linked: true }),
+    );
+    expect(res.reply).toMatch(/Connected/i);
+  });
+
+  it("/start with a wrong token does NOT link, and says the link didn't work", async () => {
+    vi.mocked(firestore.listAll).mockResolvedValueOnce([{ ...account }] as any);
+    const res = await handleTelegramUpdate("jodie", {
+      message: { from: { id: 111 }, chat: { id: 111 }, text: "/start wrong-token" },
+    });
+    expect(firestore.updateOne).not.toHaveBeenCalled();
+    expect(res.reply).toMatch(/didn't work/i);
+  });
+
+  it("serves only the linked account; a stranger is refused and nothing is changed", async () => {
+    const linked = { ...account, linked: true, telegramUserId: 111 };
+    vi.mocked(firestore.listAll).mockResolvedValue([linked] as any);
+    const ok = await handleTelegramUpdate("jodie", {
+      message: { from: { id: 111 }, chat: { id: 111 }, text: "updated na" },
+    });
+    expect(ok.reply).toMatch(/thanks|Got it/i);
+    const stranger = await handleTelegramUpdate("jodie", {
+      message: { from: { id: 999 }, chat: { id: 999 }, text: "hello" },
+    });
+    expect(stranger.reply).toMatch(/recognise/i);
+    expect(firestore.updateOne).not.toHaveBeenCalled();
   });
 });
