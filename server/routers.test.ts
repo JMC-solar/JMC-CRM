@@ -1,6 +1,7 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { appRouter } from "./routers";
 import { handleTelegramUpdate } from "./telegramWebhook";
+import { manilaParts, dueRun, isWorkingDay } from "./botSchedule";
 import type { TrpcContext } from "./_core/context";
 
 // The users router is backed by Firestore (server/firestore-users.ts), which
@@ -1124,5 +1125,42 @@ describe("telegram bots — account linking", () => {
     });
     expect(stranger.reply).toMatch(/recognise/i);
     expect(firestore.updateOne).not.toHaveBeenCalled();
+  });
+});
+
+describe("telegram bots — schedule engine (Asia/Manila)", () => {
+  beforeEach(() => { vi.clearAllMocks(); });
+
+  it("manilaParts converts UTC to Manila (+8) with correct date rollover", () => {
+    const morning = manilaParts(new Date("2027-01-01T01:30:00Z")); // 09:30 Manila
+    expect(morning.dateKey).toBe("2027-01-01");
+    expect(morning.hour).toBe(9);
+    expect(morning.minute).toBe(30);
+
+    const rollover = manilaParts(new Date("2027-01-01T17:00:00Z")); // 01:00 next day Manila
+    expect(rollover.dateKey).toBe("2027-01-02");
+    expect(rollover.hour).toBe(1);
+  });
+
+  it("dueRun fires only at 9am / 12nn / 4pm Manila", () => {
+    const at = (hour: number) => dueRun({ dateKey: "2027-01-04", weekday: 1, hour, minute: 0 });
+    expect(at(9)).toBe("morning");
+    expect(at(12)).toBe("noon");
+    expect(at(16)).toBe("afternoon");
+    expect(at(10)).toBeNull();
+    expect(at(0)).toBeNull();
+  });
+
+  it("isWorkingDay: Sundays off, holidays off, ordinary weekdays on", async () => {
+    // Sunday — off without even checking the holiday list.
+    expect(await isWorkingDay({ dateKey: "2027-01-03", weekday: 0, hour: 9, minute: 0 })).toBe(false);
+
+    // Ordinary Monday, no holiday on file.
+    vi.mocked(firestore.listAll).mockResolvedValueOnce([] as any);
+    expect(await isWorkingDay({ dateKey: "2027-01-04", weekday: 1, hour: 9, minute: 0 })).toBe(true);
+
+    // Monday that is a holiday.
+    vi.mocked(firestore.listAll).mockResolvedValueOnce([{ id: 1, dateKey: "2027-01-04", name: "Test", scope: "custom", active: true }] as any);
+    expect(await isWorkingDay({ dateKey: "2027-01-04", weekday: 1, hour: 9, minute: 0 })).toBe(false);
   });
 });

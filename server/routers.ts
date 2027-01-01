@@ -75,6 +75,7 @@ import type {
   BotAccount,
   BotKey,
   BotLanguage,
+  BotHoliday,
 } from "./models";
 import { randomUUID } from "crypto";
 import { money } from "./models";
@@ -5235,6 +5236,29 @@ export const appRouter = router({
         inviteToken: randomUUID(), telegramUserId: null, telegramUsername: null,
         linked: false, linkedAt: null, updatedAt: new Date(),
       });
+      return { success: true };
+    }),
+
+    // --- Editable non-working-day list (Sundays are always off, in code) ---
+    listHolidays: adminProcedure.query(async () => {
+      const rows = await fsListAll<BotHoliday>("bot_holidays");
+      return rows
+        .filter((h) => h.active !== false)
+        .slice()
+        .sort((a, b) => a.dateKey.localeCompare(b.dateKey));
+    }),
+    addHoliday: adminProcedure.input(z.object({
+      dateKey: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Use a YYYY-MM-DD date"),
+      name: z.string().min(1),
+      scope: z.enum(["ph", "ormoc", "custom"]).default("custom"),
+    })).mutation(async ({ input }) => {
+      await fsInsertOne("bot_holidays", {
+        dateKey: input.dateKey, name: input.name, scope: input.scope, active: true,
+      });
+      return { success: true };
+    }),
+    removeHoliday: adminProcedure.input(z.object({ id: z.number() })).mutation(async ({ input }) => {
+      await fsUpdateOne("bot_holidays", input.id, { active: false });
       return { success: true };
     }),
   }),

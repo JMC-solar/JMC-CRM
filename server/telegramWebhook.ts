@@ -11,12 +11,8 @@
 
 import { Router } from "express";
 import { listAll, updateOne, insertOne } from "./firestore";
+import { manilaDateKey } from "./botSchedule";
 import type { BotAccount, BotMessageDirection, BotMessageKind } from "./models";
-
-// Asia/Manila is UTC+8 with no daylight saving, so a fixed offset is exact.
-function manilaDateKey(d: Date): string {
-  return new Date(d.getTime() + 8 * 60 * 60 * 1000).toISOString().slice(0, 10);
-}
 
 // Short canned messages per language. Bisaya here is a first draft — Solomon
 // reviews/adjusts the Bisaya before the Wave 2 bots launch.

@@ -3,7 +3,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { trpc } from "@/lib/trpc";
-import { Send, Copy, RefreshCw, CheckCircle2, Circle } from "lucide-react";
+import { Send, Copy, RefreshCw, CheckCircle2, Circle, Trash2, Plus } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
 import { confirm } from "@/lib/confirm";
@@ -22,6 +22,19 @@ export default function TelegramBots() {
   });
   const regenerate = trpc.bots.regenerateInvite.useMutation({
     onSuccess: () => { toast.success("New invite link created"); utils.bots.listAccounts.invalidate(); },
+    onError: (e: any) => toast.error(e.message),
+  });
+
+  // Editable non-working-day list (Sundays are always off automatically).
+  const { data: holidays } = trpc.bots.listHolidays.useQuery();
+  const [holidayDate, setHolidayDate] = useState("");
+  const [holidayName, setHolidayName] = useState("");
+  const addHoliday = trpc.bots.addHoliday.useMutation({
+    onSuccess: () => { toast.success("Holiday added"); setHolidayDate(""); setHolidayName(""); utils.bots.listHolidays.invalidate(); },
+    onError: (e: any) => toast.error(e.message),
+  });
+  const removeHoliday = trpc.bots.removeHoliday.useMutation({
+    onSuccess: () => { toast.success("Removed"); utils.bots.listHolidays.invalidate(); },
     onError: (e: any) => toast.error(e.message),
   });
 
@@ -130,6 +143,46 @@ export default function TelegramBots() {
           ))}
         </div>
       )}
+
+      <Card className="bg-card border-border">
+        <CardContent className="p-4 space-y-3">
+          <div>
+            <h2 className="font-semibold text-foreground">Non-working days (no bot messages)</h2>
+            <p className="text-xs text-muted-foreground">Sundays are always skipped automatically. Add Philippine and Ormoc City holidays, and any "no work" date, here.</p>
+          </div>
+          <div className="flex items-end gap-2 flex-wrap">
+            <div>
+              <label className="text-xs text-muted-foreground">Date</label>
+              <Input type="date" value={holidayDate} onChange={(e) => setHolidayDate(e.target.value)} className="bg-input border-border" />
+            </div>
+            <div className="flex-1 min-w-[160px]">
+              <label className="text-xs text-muted-foreground">Name</label>
+              <Input value={holidayName} onChange={(e) => setHolidayName(e.target.value)} placeholder="e.g. New Year's Day" className="bg-input border-border" />
+            </div>
+            <Button
+              variant="outline" className="border-border"
+              disabled={addHoliday.isPending || !holidayDate || !holidayName.trim()}
+              onClick={() => addHoliday.mutate({ dateKey: holidayDate, name: holidayName.trim(), scope: "custom" })}
+            >
+              <Plus className="h-4 w-4 mr-1" /> Add
+            </Button>
+          </div>
+          {(holidays ?? []).length === 0 ? (
+            <p className="text-sm text-muted-foreground">No holidays added yet.</p>
+          ) : (
+            <div className="space-y-1">
+              {(holidays ?? []).map((h) => (
+                <div key={h.id} className="flex items-center justify-between text-sm border-b border-border/40 py-1">
+                  <span className="text-foreground"><span className="font-mono text-xs text-muted-foreground mr-2">{h.dateKey}</span>{h.name}</span>
+                  <Button variant="ghost" size="icon" className="h-7 w-7 text-muted-foreground" title="Remove" onClick={() => removeHoliday.mutate({ id: h.id })}>
+                    <Trash2 className="h-4 w-4" />
+                  </Button>
+                </div>
+              ))}
+            </div>
+          )}
+        </CardContent>
+      </Card>
     </div>
   );
 }

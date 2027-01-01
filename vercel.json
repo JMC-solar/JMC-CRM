@@ -5,6 +5,11 @@
   "outputDirectory": "dist/public",
   "installCommand": "pnpm install",
   "functions": { "api/index.ts": { "maxDuration": 60, "memory": 1024 } },
+  "crons": [
+    { "path": "/api/telegram/cron", "schedule": "0 1 * * *" },
+    { "path": "/api/telegram/cron", "schedule": "0 4 * * *" },
+    { "path": "/api/telegram/cron", "schedule": "0 8 * * *" }
+  ],
   "rewrites": [
     { "source": "/api/:path*", "destination": "/api/index" },
     { "source": "/storage/:path*", "destination": "/api/index" },
