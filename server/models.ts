@@ -1079,6 +1079,9 @@ export interface BotAccount {
   botKey: BotKey;
   personName: string;          // e.g. "Jodie"
   language: BotLanguage;       // en for master/daniella/jodie; bisaya for gil/geyradie
+  // The bot's Telegram @username, which Solomon gets from BotFather when he
+  // creates the bot. Null until he enters it; the full invite link needs it.
+  botUsername: string | null;
   inviteToken: string;         // random one-time token embedded in the t.me deep link
   telegramUserId: number | null;   // set on first use of the invite, then fixed
   telegramUsername: string | null;
