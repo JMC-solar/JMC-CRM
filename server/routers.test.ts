@@ -1232,6 +1232,11 @@ describe("telegram bots — Master task-by-chat commands", () => {
     expect(parseMasterCommand("add task for Bob: whatever"))
       .toEqual({ type: "unknownPerson", person: "Bob" });
     expect(parseMasterCommand("what's the weather?")).toBeNull();
+    expect(parseMasterCommand("update")).toEqual({ type: "summary" });
+    expect(parseMasterCommand("update me")).toEqual({ type: "summary" });
+    expect(parseMasterCommand("status")).toEqual({ type: "summary" });
+    // "update payments" is not a bare status request and must not hijack it
+    expect(parseMasterCommand("update payments")).toBeNull();
   });
 
   it("add inserts a task with the next sort order and confirms", async () => {

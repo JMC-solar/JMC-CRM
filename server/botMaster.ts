@@ -31,6 +31,7 @@ export type MasterCommand =
   | { type: "add"; person: string; title: string }
   | { type: "edit"; id: number; title: string }
   | { type: "remove"; id: number }
+  | { type: "summary" }
   | { type: "unknownPerson"; person: string }
   | null;
 
@@ -41,6 +42,10 @@ export function parseMasterCommand(raw: string): MasterCommand {
 
   if (/^(help|commands|\?)$/i.test(text)) return { type: "help" };
   if (/^(list\s+|show\s+)?tasks$/i.test(text)) return { type: "list" };
+  // A plain "update me" / "status" / "summary" → today's summary right now.
+  if (/^(update( me)?|give me an update|status|summary|what('| i)?s (the )?status)\s*\??$/i.test(text)) {
+    return { type: "summary" };
+  }
 
   let m = text.match(/^(?:remove|delete)\s+task\s*#?(\d+)/i);
   if (m) return { type: "remove", id: Number(m[1]) };
@@ -60,8 +65,9 @@ export function parseMasterCommand(raw: string): MasterCommand {
 
 function helpText(): string {
   return [
-    "Here's how to manage the daily checklists by message:",
+    "Here's what I can do right now:",
     "",
+    "• *update* — your status summary for today (who's done, pending, no reply)",
     "• *tasks* — show the current checklist for everyone",
     "• *add task for <name>: <what to do>* — e.g. add task for Daniella: update payments",
     "• *edit task <number>: <new wording>*",
@@ -102,6 +108,15 @@ export async function handleMasterCommand(raw: string): Promise<string | null> {
 
     case "list":
       return listText();
+
+    case "summary": {
+      // Give today's summary right now: the morning plan before 1 PM, the
+      // done/pending/no-reply wrap-up after. Read-only.
+      const { manilaParts } = await import("./botSchedule");
+      const { buildMorningSummary, buildAfternoonSummary } = await import("./botSummary");
+      const p = manilaParts(new Date());
+      return p.hour < 13 ? buildMorningSummary(p.dateKey) : buildAfternoonSummary(p.dateKey);
+    }
 
     case "unknownPerson":
       return `I don't have a bot for "${cmd.person}". You can assign tasks to: ${STAFF_NAMES}.`;
