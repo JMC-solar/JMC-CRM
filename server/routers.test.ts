@@ -2,6 +2,7 @@ import { describe, expect, it, vi, beforeEach } from "vitest";
 import { appRouter } from "./routers";
 import { handleTelegramUpdate } from "./telegramWebhook";
 import { manilaParts, dueRun, isWorkingDay } from "./botSchedule";
+import { buildMorningSummary, buildAfternoonSummary } from "./botSummary";
 import type { TrpcContext } from "./_core/context";
 
 // The users router is backed by Firestore (server/firestore-users.ts), which
@@ -1162,5 +1163,52 @@ describe("telegram bots — schedule engine (Asia/Manila)", () => {
     // Monday that is a holiday.
     vi.mocked(firestore.listAll).mockResolvedValueOnce([{ id: 1, dateKey: "2027-01-04", name: "Test", scope: "custom", active: true }] as any);
     expect(await isWorkingDay({ dateKey: "2027-01-04", weekday: 1, hour: 9, minute: 0 })).toBe(false);
+  });
+});
+
+describe("telegram bots — Solomon's daily summaries", () => {
+  beforeEach(() => { vi.clearAllMocks(); });
+
+  const tasks = [
+    { id: 1, botKey: "daniella", title: "Update payments", detail: null, verifyHint: null, active: true, sortOrder: 1 },
+    { id: 2, botKey: "daniella", title: "Follow up unpaid customers", detail: null, verifyHint: null, active: true, sortOrder: 2 },
+    { id: 3, botKey: "jodie", title: "Post purchase orders", detail: null, verifyHint: null, active: true, sortOrder: 1 },
+    { id: 4, botKey: "master", title: "Solomon's own note", detail: null, verifyHint: null, active: true, sortOrder: 1 },
+    { id: 5, botKey: "daniella", title: "Archived task", detail: null, verifyHint: null, active: false, sortOrder: 9 },
+  ];
+
+  it("morning: lists each person's checklist and flags unfinished carry-overs", async () => {
+    vi.mocked(firestore.listAll).mockResolvedValueOnce(tasks as any); // bot_daily_tasks
+    // yesterday: task 1 left unverified (carries over), task 3 was done (does not)
+    vi.mocked(firestore.listAll).mockResolvedValueOnce([
+      { id: 90, taskId: 1, botKey: "daniella", dateKey: "2027-01-03", state: "unverified", note: "SM Ormoc project" },
+      { id: 91, taskId: 3, botKey: "jodie", dateKey: "2027-01-03", state: "done", note: null },
+    ] as any);
+
+    const text = await buildMorningSummary("2027-01-04");
+    expect(text).toMatch(/Daniella/);
+    expect(text).toMatch(/Update payments/);
+    expect(text).toMatch(/Post purchase orders/);
+    expect(text).not.toMatch(/Solomon's own note/); // master's own tasks aren't in staff plan
+    expect(text).not.toMatch(/Archived task/);        // inactive tasks excluded
+    expect(text).toMatch(/Carried over/);
+    expect(text).toMatch(/Update payments — SM Ormoc project/);
+  });
+
+  it("afternoon: splits into done / still pending / no reply", async () => {
+    vi.mocked(firestore.listAll).mockResolvedValueOnce(tasks as any); // bot_daily_tasks
+    // today: task1 done, task2 said-done-not-in-CRM (unverified), task3 (jodie) no status
+    vi.mocked(firestore.listAll).mockResolvedValueOnce([
+      { id: 80, taskId: 1, botKey: "daniella", dateKey: "2027-01-04", state: "done", note: null },
+      { id: 81, taskId: 2, botKey: "daniella", dateKey: "2027-01-04", state: "unverified", note: "which project?" },
+    ] as any);
+
+    const text = await buildAfternoonSummary("2027-01-04");
+    expect(text).toMatch(/✅ Done \(1\)/);
+    expect(text).toMatch(/Daniella: Update payments/);
+    expect(text).toMatch(/⏳ Still pending \(1\)/);
+    expect(text).toMatch(/said done, not yet in CRM/);
+    expect(text).toMatch(/🔕 No reply \(1\)/);
+    expect(text).toMatch(/Jodie: Post purchase orders/);
   });
 });

@@ -5261,6 +5261,19 @@ export const appRouter = router({
       await fsUpdateOne("bot_holidays", input.id, { active: false });
       return { success: true };
     }),
+    // Show Solomon exactly what his Master bot would send at 9 AM / 4 PM today,
+    // without waiting for the cron. Read-only — builds the text, sends nothing.
+    previewSummary: adminProcedure
+      .input(z.object({ kind: z.enum(["morning", "afternoon"]) }))
+      .query(async ({ input }) => {
+        const { buildMorningSummary, buildAfternoonSummary } = await import("./botSummary");
+        const { manilaDateKey } = await import("./botSchedule");
+        const dateKey = manilaDateKey(new Date());
+        const text = input.kind === "morning"
+          ? await buildMorningSummary(dateKey)
+          : await buildAfternoonSummary(dateKey);
+        return { dateKey, text };
+      }),
   }),
 });
 export type AppRouter = typeof appRouter;

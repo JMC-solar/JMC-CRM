@@ -60,11 +60,19 @@ export function dueRun(parts: ManilaParts): ScheduledRun | null {
   return null;
 }
 
-// The single place the daily work hooks in. The Master-bot summaries, the staff
-// reminders and the verify-against-CRM loop are added here in the next pieces;
-// for now it records intent so the wiring can be confirmed end to end.
-export async function dispatchScheduledRun(run: ScheduledRun, dateKey: string): Promise<{ run: ScheduledRun; dateKey: string }> {
-  console.log(`[bots] scheduled run due: ${run} for ${dateKey} (handlers added in later pieces)`);
+// The single place the daily work hooks in.
+//   • morning (9 AM)   → Solomon's plan-for-today summary.
+//   • afternoon (4 PM) → Solomon's done / pending / no-reply wrap-up.
+//   • noon (12)        → staff reminders + verify-against-CRM loop (next piece).
+// Imported lazily so this module's schedule helpers stay dependency-free and
+// easy to unit-test on their own.
+export async function dispatchScheduledRun(run: ScheduledRun, dateKey: string): Promise<{ run: ScheduledRun; dateKey: string; sent?: boolean }> {
+  if (run === "morning" || run === "afternoon") {
+    const { sendMasterSummary } = await import("./botSummary");
+    const { sent } = await sendMasterSummary(run, dateKey);
+    return { run, dateKey, sent };
+  }
+  console.log(`[bots] scheduled run due: ${run} for ${dateKey} (noon reminders added in the next piece)`);
   return { run, dateKey };
 }
 

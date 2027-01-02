@@ -38,6 +38,21 @@ export default function TelegramBots() {
     onError: (e: any) => toast.error(e.message),
   });
 
+  // Preview what Solomon's Master bot would send at 9 AM / 4 PM today.
+  const [preview, setPreview] = useState<{ kind: string; text: string } | null>(null);
+  const [previewing, setPreviewing] = useState(false);
+  const showPreview = async (kind: "morning" | "afternoon") => {
+    setPreviewing(true);
+    try {
+      const res = await utils.bots.previewSummary.fetch({ kind });
+      setPreview({ kind: kind === "morning" ? "9 AM plan" : "4 PM wrap-up", text: res.text });
+    } catch (e: any) {
+      toast.error(e.message ?? "Couldn't build preview");
+    } finally {
+      setPreviewing(false);
+    }
+  };
+
   const copy = (text: string) => {
     navigator.clipboard?.writeText(text).then(
       () => toast.success("Link copied"),
@@ -143,6 +158,29 @@ export default function TelegramBots() {
           ))}
         </div>
       )}
+
+      <Card className="bg-card border-border">
+        <CardContent className="p-4 space-y-3">
+          <div>
+            <h2 className="font-semibold text-foreground">Solomon's daily summaries (preview)</h2>
+            <p className="text-xs text-muted-foreground">See exactly what your Master bot would message you at 9 AM and 4 PM today. This only shows the text — it sends nothing.</p>
+          </div>
+          <div className="flex items-center gap-2 flex-wrap">
+            <Button variant="outline" className="border-border" disabled={previewing} onClick={() => showPreview("morning")}>
+              Preview 9 AM plan
+            </Button>
+            <Button variant="outline" className="border-border" disabled={previewing} onClick={() => showPreview("afternoon")}>
+              Preview 4 PM wrap-up
+            </Button>
+          </div>
+          {preview && (
+            <div>
+              <label className="text-xs text-muted-foreground">{preview.kind}</label>
+              <pre className="bg-input border border-border rounded-md p-3 text-sm text-foreground whitespace-pre-wrap font-sans">{preview.text}</pre>
+            </div>
+          )}
+        </CardContent>
+      </Card>
 
       <Card className="bg-card border-border">
         <CardContent className="p-4 space-y-3">
