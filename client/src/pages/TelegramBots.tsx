@@ -82,6 +82,16 @@ export default function TelegramBots() {
         </CardContent>
       </Card>
 
+      <Card className="bg-card border-border">
+        <CardContent className="p-4 text-sm text-muted-foreground space-y-1">
+          <p className="font-medium text-foreground">Secret keys to set in Vercel (I'll walk you through these — never paste them here)</p>
+          <p><span className="font-mono">TELEGRAM_WEBHOOK_SECRET</span> — one shared secret that protects the bots' web address.</p>
+          <p><span className="font-mono">CRON_SECRET</span> — protects the daily 9 AM / noon / 4 PM trigger.</p>
+          <p><span className="font-mono">TELEGRAM_TOKEN_MASTER</span>, <span className="font-mono">…_DANIELLA</span>, <span className="font-mono">…_JODIE</span>, <span className="font-mono">…_GEYRADIE</span>, <span className="font-mono">…_GIL</span> — each bot's token from BotFather.</p>
+          <p><span className="font-mono">ANTHROPIC_API_KEY</span> — the Claude key that powers the smart replies. Until it's set, the bots still send reminders and summaries; they just won't auto-read replies yet.</p>
+        </CardContent>
+      </Card>
+
       {isLoading ? (
         <p className="text-muted-foreground text-sm">Loading…</p>
       ) : (

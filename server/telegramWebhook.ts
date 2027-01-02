@@ -12,7 +12,7 @@
 import { Router } from "express";
 import { listAll, updateOne, insertOne } from "./firestore";
 import { manilaDateKey } from "./botSchedule";
-import type { BotAccount, BotMessageDirection, BotMessageKind } from "./models";
+import type { BotAccount, BotDailyTask, BotMessageDirection, BotMessageKind } from "./models";
 
 // Short canned messages per language. Bisaya here is a first draft — Solomon
 // reviews/adjusts the Bisaya before the Wave 2 bots launch.
@@ -104,7 +104,25 @@ export async function handleTelegramUpdate(
     return { reply: "Got it. Send *help* to see what I can do right now (managing the daily checklists). Answering questions about the CRM comes next." };
   }
 
-  // The AI reply + the verify-against-CRM loop are built in later pieces.
+  // Staff reply: if the AI key is set, understand it (EN/Bisaya), record any
+  // "done" claims as unverified, and reply. Until the key is set, just ack.
+  const { hasAI } = await import("./botAI");
+  if (hasAI()) {
+    try {
+      const ai = await import("./botAI");
+      const { manilaDateKey } = await import("./botSchedule");
+      const dateKey = manilaDateKey(new Date());
+      const tasks = await listAll<BotDailyTask>("bot_daily_tasks", { where: [["botKey", "==", botKey]] });
+      const active = tasks.filter((t) => t.active !== false);
+      const interp = await ai.interpretStaffReply(text, active);
+      const { writes, reply } = ai.applyReplyInterpretation(interp, active, lang);
+      for (const w of writes) await ai.commitStatusWrite(w, botKey, dateKey);
+      if (reply) await logMessage(account, "out", "verify", fromId, reply);
+      return { reply };
+    } catch (e) {
+      console.error("[telegram] AI reply failed, falling back to ack", e);
+    }
+  }
   return { reply: say(lang, "ack") };
 }
 

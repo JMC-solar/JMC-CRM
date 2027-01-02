@@ -5,6 +5,7 @@ import { manilaParts, dueRun, isWorkingDay } from "./botSchedule";
 import { buildMorningSummary, buildAfternoonSummary } from "./botSummary";
 import { parseMasterCommand, handleMasterCommand } from "./botMaster";
 import { staffMorningRun, staffNoonRun, staffAfternoonFinalize } from "./botStaff";
+import { parseInterpretation, applyReplyInterpretation } from "./botAI";
 import type { TrpcContext } from "./_core/context";
 
 // The users router is backed by Firestore (server/firestore-users.ts), which
@@ -1331,5 +1332,47 @@ describe("telegram bots — staff reminder engine", () => {
     expect(firestore.updateOne).not.toHaveBeenCalledWith(
       "bot_task_status", 92, expect.anything(),
     );
+  });
+});
+
+describe("telegram bots — AI reply interpretation", () => {
+  const tasks = [
+    { id: 1, botKey: "daniella", title: "Update payments", detail: null, verifyHint: "payment recorded today", active: true, sortOrder: 1 },
+    { id: 2, botKey: "daniella", title: "Follow up unpaid", detail: null, verifyHint: null, active: true, sortOrder: 2 },
+  ] as any;
+
+  it("parseInterpretation reads valid JSON and rejects junk safely", () => {
+    const good = parseInterpretation('{"updates":[{"taskId":1,"claim":"done","detail":"SM Ormoc"}],"clarifyNeeded":false,"message":null}');
+    expect(good.clarifyNeeded).toBe(false);
+    expect(good.updates).toEqual([{ taskId: 1, claim: "done", detail: "SM Ormoc" }]);
+
+    const junk = parseInterpretation("I think maybe task one is done?");
+    expect(junk.clarifyNeeded).toBe(true);
+    expect(junk.updates).toEqual([]);
+
+    // invalid claim / invented id are filtered out → treated as needs-clarify
+    const bad = parseInterpretation('{"updates":[{"taskId":99,"claim":"maybe"}],"clarifyNeeded":false}');
+    expect(bad.updates).toEqual([]);
+    expect(bad.clarifyNeeded).toBe(true);
+  });
+
+  it("records a done-claim as UNVERIFIED (never auto-done) with the project note", () => {
+    const { writes, reply } = applyReplyInterpretation(
+      { updates: [{ taskId: 1, claim: "done", detail: "SM Ormoc" }], clarifyNeeded: false, message: null },
+      tasks, "en",
+    );
+    expect(writes).toEqual([{ taskId: 1, state: "unverified", note: "SM Ormoc" }]);
+    expect(writes.every((w) => w.state !== "done")).toBe(true); // never auto-done from words
+    expect(reply).toMatch(/recorded these as done/i);
+    expect(reply).toMatch(/SM Ormoc/);
+  });
+
+  it("asks a clarifying question when unclear, changing nothing", () => {
+    const { writes, reply } = applyReplyInterpretation(
+      { updates: [], clarifyNeeded: true, message: "Which project was that for?" },
+      tasks, "en",
+    );
+    expect(writes).toEqual([]);
+    expect(reply).toBe("Which project was that for?");
   });
 });
