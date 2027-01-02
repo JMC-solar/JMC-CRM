@@ -4,6 +4,7 @@ import { handleTelegramUpdate } from "./telegramWebhook";
 import { manilaParts, dueRun, isWorkingDay } from "./botSchedule";
 import { buildMorningSummary, buildAfternoonSummary } from "./botSummary";
 import { parseMasterCommand, handleMasterCommand } from "./botMaster";
+import { staffMorningRun, staffNoonRun, staffAfternoonFinalize } from "./botStaff";
 import type { TrpcContext } from "./_core/context";
 
 // The users router is backed by Firestore (server/firestore-users.ts), which
@@ -1267,5 +1268,68 @@ describe("telegram bots — Master task-by-chat commands", () => {
       message: { from: { id: 500 }, chat: { id: 500 }, text: "tasks" },
     });
     expect(res.reply).toMatch(/No daily tasks are set up yet/);
+  });
+});
+
+describe("telegram bots — staff reminder engine", () => {
+  const DAY = "2027-01-04";
+  const daniella = {
+    id: 2, botKey: "daniella", personName: "Daniella", language: "en",
+    inviteToken: "t", telegramUserId: 200, linked: true, active: true,
+  };
+  const tasks = [
+    { id: 1, botKey: "daniella", title: "Update payments", detail: null, verifyHint: null, active: true, sortOrder: 1 },
+    { id: 2, botKey: "daniella", title: "Follow up unpaid", detail: null, verifyHint: null, active: true, sortOrder: 2 },
+    { id: 3, botKey: "daniella", title: "Check deliveries", detail: null, verifyHint: null, active: true, sortOrder: 3 },
+  ];
+  beforeEach(() => { vi.clearAllMocks(); });
+
+  it("morning marks each task pending and sends to connected staff", async () => {
+    vi.mocked(firestore.listAll).mockResolvedValueOnce([daniella] as any); // accounts
+    vi.mocked(firestore.listAll).mockResolvedValueOnce(tasks.slice(0, 2) as any); // tasks
+    vi.mocked(firestore.listAll).mockResolvedValueOnce([] as any); // statuses (none yet)
+    const res = await staffMorningRun(DAY);
+    expect(res.sentTo).toContain("daniella");
+    expect(firestore.insertOne).toHaveBeenCalledWith(
+      "bot_task_status", expect.objectContaining({ taskId: 1, state: "pending", dateKey: DAY }),
+    );
+  });
+
+  it("noon reminds only the still-pending tasks", async () => {
+    vi.mocked(firestore.listAll).mockResolvedValueOnce([daniella] as any); // accounts
+    vi.mocked(firestore.listAll).mockResolvedValueOnce(tasks.slice(0, 2) as any); // tasks
+    vi.mocked(firestore.listAll).mockResolvedValueOnce([
+      { id: 90, taskId: 1, botKey: "daniella", dateKey: DAY, state: "pending" },
+      { id: 91, taskId: 2, botKey: "daniella", dateKey: DAY, state: "done" },
+    ] as any); // statuses
+    const res = await staffNoonRun(DAY);
+    expect(res.remindedCount).toBe(1);
+    expect(firestore.updateOne).toHaveBeenCalledWith(
+      "bot_task_status", 90, expect.objectContaining({ state: "reminded" }),
+    );
+    expect(firestore.updateOne).not.toHaveBeenCalledWith(
+      "bot_task_status", 91, expect.anything(),
+    );
+  });
+
+  it("afternoon turns unanswered tasks into no_reply but leaves unverified alone", async () => {
+    vi.mocked(firestore.listAll).mockResolvedValueOnce([daniella] as any); // accounts
+    vi.mocked(firestore.listAll).mockResolvedValueOnce(tasks as any); // 3 tasks
+    vi.mocked(firestore.listAll).mockResolvedValueOnce([
+      { id: 90, taskId: 1, botKey: "daniella", dateKey: DAY, state: "pending" },
+      { id: 92, taskId: 2, botKey: "daniella", dateKey: DAY, state: "unverified" },
+    ] as any); // statuses (task 3 has none)
+    const res = await staffAfternoonFinalize(DAY);
+    expect(res.noReplyCount).toBe(2); // task 1 (pending) + task 3 (no status)
+    expect(firestore.updateOne).toHaveBeenCalledWith(
+      "bot_task_status", 90, expect.objectContaining({ state: "no_reply" }),
+    );
+    expect(firestore.insertOne).toHaveBeenCalledWith(
+      "bot_task_status", expect.objectContaining({ taskId: 3, state: "no_reply" }),
+    );
+    // task 2 (unverified) must not be changed
+    expect(firestore.updateOne).not.toHaveBeenCalledWith(
+      "bot_task_status", 92, expect.anything(),
+    );
   });
 });

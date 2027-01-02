@@ -67,13 +67,20 @@ export function dueRun(parts: ManilaParts): ScheduledRun | null {
 // Imported lazily so this module's schedule helpers stay dependency-free and
 // easy to unit-test on their own.
 export async function dispatchScheduledRun(run: ScheduledRun, dateKey: string): Promise<{ run: ScheduledRun; dateKey: string; sent?: boolean }> {
-  if (run === "morning" || run === "afternoon") {
-    const { sendMasterSummary } = await import("./botSummary");
-    const { sent } = await sendMasterSummary(run, dateKey);
+  const staff = await import("./botStaff");
+  if (run === "morning") {
+    await staff.staffMorningRun(dateKey);                 // staff checklists → pending
+    const { sent } = await (await import("./botSummary")).sendMasterSummary("morning", dateKey);
     return { run, dateKey, sent };
   }
-  console.log(`[bots] scheduled run due: ${run} for ${dateKey} (noon reminders added in the next piece)`);
-  return { run, dateKey };
+  if (run === "noon") {
+    await staff.staffNoonRun(dateKey);                    // remind still-pending
+    return { run, dateKey };
+  }
+  // afternoon
+  await staff.staffAfternoonFinalize(dateKey);            // unanswered → no_reply
+  const { sent } = await (await import("./botSummary")).sendMasterSummary("afternoon", dateKey);
+  return { run, dateKey, sent };
 }
 
 export const botCronRouter = Router();
