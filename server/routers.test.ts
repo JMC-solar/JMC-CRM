@@ -3,6 +3,7 @@ import { appRouter } from "./routers";
 import { handleTelegramUpdate } from "./telegramWebhook";
 import { manilaParts, dueRun, isWorkingDay } from "./botSchedule";
 import { buildMorningSummary, buildAfternoonSummary } from "./botSummary";
+import { parseMasterCommand, handleMasterCommand } from "./botMaster";
 import type { TrpcContext } from "./_core/context";
 
 // The users router is backed by Firestore (server/firestore-users.ts), which
@@ -1210,5 +1211,61 @@ describe("telegram bots — Solomon's daily summaries", () => {
     expect(text).toMatch(/said done, not yet in CRM/);
     expect(text).toMatch(/🔕 No reply \(1\)/);
     expect(text).toMatch(/Jodie: Post purchase orders/);
+  });
+});
+
+describe("telegram bots — Master task-by-chat commands", () => {
+  beforeEach(() => { vi.clearAllMocks(); });
+
+  it("parseMasterCommand understands the plain commands", () => {
+    expect(parseMasterCommand("tasks")).toEqual({ type: "list" });
+    expect(parseMasterCommand("help")).toEqual({ type: "help" });
+    expect(parseMasterCommand("add task for Daniella: update payments"))
+      .toEqual({ type: "add", person: "daniella", title: "update payments" });
+    expect(parseMasterCommand("add a task for jodie to post the POs"))
+      .toEqual({ type: "add", person: "jodie", title: "post the POs" });
+    expect(parseMasterCommand("remove task 3")).toEqual({ type: "remove", id: 3 });
+    expect(parseMasterCommand("edit task 2: new wording"))
+      .toEqual({ type: "edit", id: 2, title: "new wording" });
+    expect(parseMasterCommand("add task for Bob: whatever"))
+      .toEqual({ type: "unknownPerson", person: "Bob" });
+    expect(parseMasterCommand("what's the weather?")).toBeNull();
+  });
+
+  it("add inserts a task with the next sort order and confirms", async () => {
+    vi.mocked(firestore.listAll).mockResolvedValueOnce([
+      { id: 1, botKey: "daniella", title: "x", active: true, sortOrder: 2 },
+    ] as any);
+    vi.mocked(firestore.insertOne).mockResolvedValueOnce(7 as any);
+    const reply = await handleMasterCommand("add task for Daniella: follow up unpaid");
+    expect(firestore.insertOne).toHaveBeenCalledWith(
+      "bot_daily_tasks",
+      expect.objectContaining({ botKey: "daniella", title: "follow up unpaid", active: true, sortOrder: 3 }),
+    );
+    expect(reply).toMatch(/Added for Daniella .*follow up unpaid/);
+  });
+
+  it("remove deactivates an existing task; missing id is reported", async () => {
+    vi.mocked(firestore.getById).mockResolvedValueOnce({ id: 3, botKey: "jodie", title: "Post POs", active: true } as any);
+    const ok = await handleMasterCommand("remove task 3");
+    expect(firestore.updateOne).toHaveBeenCalledWith("bot_daily_tasks", 3, { active: false });
+    expect(ok).toMatch(/Removed task 3/);
+
+    vi.mocked(firestore.getById).mockResolvedValueOnce(undefined as any);
+    const missing = await handleMasterCommand("remove task 99");
+    expect(missing).toMatch(/couldn't find task 99/);
+  });
+
+  it("routes a linked Master message through the command handler", async () => {
+    const master = {
+      id: 1, botKey: "master", personName: "Solomon", language: "en",
+      inviteToken: "t", telegramUserId: 500, linked: true, active: true,
+    };
+    vi.mocked(firestore.listAll).mockResolvedValueOnce([master] as any); // bot_accounts lookup
+    vi.mocked(firestore.listAll).mockResolvedValueOnce([] as any);       // bot_daily_tasks (empty)
+    const res = await handleTelegramUpdate("master", {
+      message: { from: { id: 500 }, chat: { id: 500 }, text: "tasks" },
+    });
+    expect(res.reply).toMatch(/No daily tasks are set up yet/);
   });
 });

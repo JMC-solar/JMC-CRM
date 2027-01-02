@@ -90,6 +90,20 @@ export async function handleTelegramUpdate(
     return { reply: say(lang, "notlinked") };
   }
   await logMessage(account, "in", "reply", fromId, text);
+
+  // Solomon's Master bot understands plain checklist commands (tasks / add /
+  // edit / remove). Staff bots' AI replies + the verify-against-CRM loop come
+  // in later pieces.
+  if (account.botKey === "master") {
+    const { handleMasterCommand } = await import("./botMaster");
+    const reply = await handleMasterCommand(text);
+    if (reply) {
+      await logMessage(account, "out", "answer", fromId, reply);
+      return { reply };
+    }
+    return { reply: "Got it. Send *help* to see what I can do right now (managing the daily checklists). Answering questions about the CRM comes next." };
+  }
+
   // The AI reply + the verify-against-CRM loop are built in later pieces.
   return { reply: say(lang, "ack") };
 }
