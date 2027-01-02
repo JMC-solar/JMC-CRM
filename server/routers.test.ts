@@ -1,5 +1,11 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { appRouter } from "./routers";
+import { handleTelegramUpdate } from "./telegramWebhook";
+import { manilaParts, dueRun, isWorkingDay } from "./botSchedule";
+import { buildMorningSummary, buildAfternoonSummary } from "./botSummary";
+import { parseMasterCommand, handleMasterCommand } from "./botMaster";
+import { staffMorningRun, staffNoonRun, staffAfternoonFinalize } from "./botStaff";
+import { parseInterpretation, applyReplyInterpretation } from "./botAI";
 import type { TrpcContext } from "./_core/context";
 
 // The users router is backed by Firestore (server/firestore-users.ts), which
@@ -1080,5 +1086,293 @@ describe("purchaseOrders/quotations/netMeteringPayments/acknowledgements/project
       expect(result.quotationNumber).toMatch(/^SQ-/);
       expect(firestore.insertOne).toHaveBeenCalledWith("special_quotations", expect.objectContaining({ status: "draft", customerName: "Juan Dela Cruz" }));
     });
+  });
+});
+
+describe("telegram bots — account linking", () => {
+  const account = {
+    id: 5, botKey: "jodie", personName: "Jodie", language: "en",
+    botUsername: "JMC_Jodie_bot", inviteToken: "secret-token",
+    telegramUserId: null, telegramUsername: null, linked: false, active: true,
+  };
+  beforeEach(() => { vi.clearAllMocks(); });
+
+  it("/start with the right token links the account and welcomes them", async () => {
+    vi.mocked(firestore.listAll).mockResolvedValueOnce([{ ...account }] as any);
+    const res = await handleTelegramUpdate("jodie", {
+      message: { from: { id: 111, username: "jodie_ph" }, chat: { id: 111 }, text: "/start secret-token" },
+    });
+    expect(firestore.updateOne).toHaveBeenCalledWith(
+      "bot_accounts", 5, expect.objectContaining({ telegramUserId: 111, linked: true }),
+    );
+    expect(res.reply).toMatch(/Connected/i);
+  });
+
+  it("/start with a wrong token does NOT link, and says the link didn't work", async () => {
+    vi.mocked(firestore.listAll).mockResolvedValueOnce([{ ...account }] as any);
+    const res = await handleTelegramUpdate("jodie", {
+      message: { from: { id: 111 }, chat: { id: 111 }, text: "/start wrong-token" },
+    });
+    expect(firestore.updateOne).not.toHaveBeenCalled();
+    expect(res.reply).toMatch(/didn't work/i);
+  });
+
+  it("serves only the linked account; a stranger is refused and nothing is changed", async () => {
+    const linked = { ...account, linked: true, telegramUserId: 111 };
+    vi.mocked(firestore.listAll).mockResolvedValue([linked] as any);
+    const ok = await handleTelegramUpdate("jodie", {
+      message: { from: { id: 111 }, chat: { id: 111 }, text: "updated na" },
+    });
+    expect(ok.reply).toMatch(/thanks|Got it/i);
+    const stranger = await handleTelegramUpdate("jodie", {
+      message: { from: { id: 999 }, chat: { id: 999 }, text: "hello" },
+    });
+    expect(stranger.reply).toMatch(/recognise/i);
+    expect(firestore.updateOne).not.toHaveBeenCalled();
+  });
+});
+
+describe("telegram bots — schedule engine (Asia/Manila)", () => {
+  beforeEach(() => { vi.clearAllMocks(); });
+
+  it("manilaParts converts UTC to Manila (+8) with correct date rollover", () => {
+    const morning = manilaParts(new Date("2027-01-01T01:30:00Z")); // 09:30 Manila
+    expect(morning.dateKey).toBe("2027-01-01");
+    expect(morning.hour).toBe(9);
+    expect(morning.minute).toBe(30);
+
+    const rollover = manilaParts(new Date("2027-01-01T17:00:00Z")); // 01:00 next day Manila
+    expect(rollover.dateKey).toBe("2027-01-02");
+    expect(rollover.hour).toBe(1);
+  });
+
+  it("dueRun fires only at 9am / 12nn / 4pm Manila", () => {
+    const at = (hour: number) => dueRun({ dateKey: "2027-01-04", weekday: 1, hour, minute: 0 });
+    expect(at(9)).toBe("morning");
+    expect(at(12)).toBe("noon");
+    expect(at(16)).toBe("afternoon");
+    expect(at(10)).toBeNull();
+    expect(at(0)).toBeNull();
+  });
+
+  it("isWorkingDay: Sundays off, holidays off, ordinary weekdays on", async () => {
+    // Sunday — off without even checking the holiday list.
+    expect(await isWorkingDay({ dateKey: "2027-01-03", weekday: 0, hour: 9, minute: 0 })).toBe(false);
+
+    // Ordinary Monday, no holiday on file.
+    vi.mocked(firestore.listAll).mockResolvedValueOnce([] as any);
+    expect(await isWorkingDay({ dateKey: "2027-01-04", weekday: 1, hour: 9, minute: 0 })).toBe(true);
+
+    // Monday that is a holiday.
+    vi.mocked(firestore.listAll).mockResolvedValueOnce([{ id: 1, dateKey: "2027-01-04", name: "Test", scope: "custom", active: true }] as any);
+    expect(await isWorkingDay({ dateKey: "2027-01-04", weekday: 1, hour: 9, minute: 0 })).toBe(false);
+  });
+});
+
+describe("telegram bots — Solomon's daily summaries", () => {
+  beforeEach(() => { vi.clearAllMocks(); });
+
+  const tasks = [
+    { id: 1, botKey: "daniella", title: "Update payments", detail: null, verifyHint: null, active: true, sortOrder: 1 },
+    { id: 2, botKey: "daniella", title: "Follow up unpaid customers", detail: null, verifyHint: null, active: true, sortOrder: 2 },
+    { id: 3, botKey: "jodie", title: "Post purchase orders", detail: null, verifyHint: null, active: true, sortOrder: 1 },
+    { id: 4, botKey: "master", title: "Solomon's own note", detail: null, verifyHint: null, active: true, sortOrder: 1 },
+    { id: 5, botKey: "daniella", title: "Archived task", detail: null, verifyHint: null, active: false, sortOrder: 9 },
+  ];
+
+  it("morning: lists each person's checklist and flags unfinished carry-overs", async () => {
+    vi.mocked(firestore.listAll).mockResolvedValueOnce(tasks as any); // bot_daily_tasks
+    // yesterday: task 1 left unverified (carries over), task 3 was done (does not)
+    vi.mocked(firestore.listAll).mockResolvedValueOnce([
+      { id: 90, taskId: 1, botKey: "daniella", dateKey: "2027-01-03", state: "unverified", note: "SM Ormoc project" },
+      { id: 91, taskId: 3, botKey: "jodie", dateKey: "2027-01-03", state: "done", note: null },
+    ] as any);
+
+    const text = await buildMorningSummary("2027-01-04");
+    expect(text).toMatch(/Daniella/);
+    expect(text).toMatch(/Update payments/);
+    expect(text).toMatch(/Post purchase orders/);
+    expect(text).not.toMatch(/Solomon's own note/); // master's own tasks aren't in staff plan
+    expect(text).not.toMatch(/Archived task/);        // inactive tasks excluded
+    expect(text).toMatch(/Carried over/);
+    expect(text).toMatch(/Update payments — SM Ormoc project/);
+  });
+
+  it("afternoon: splits into done / still pending / no reply", async () => {
+    vi.mocked(firestore.listAll).mockResolvedValueOnce(tasks as any); // bot_daily_tasks
+    // today: task1 done, task2 said-done-not-in-CRM (unverified), task3 (jodie) no status
+    vi.mocked(firestore.listAll).mockResolvedValueOnce([
+      { id: 80, taskId: 1, botKey: "daniella", dateKey: "2027-01-04", state: "done", note: null },
+      { id: 81, taskId: 2, botKey: "daniella", dateKey: "2027-01-04", state: "unverified", note: "which project?" },
+    ] as any);
+
+    const text = await buildAfternoonSummary("2027-01-04");
+    expect(text).toMatch(/✅ Done \(1\)/);
+    expect(text).toMatch(/Daniella: Update payments/);
+    expect(text).toMatch(/⏳ Still pending \(1\)/);
+    expect(text).toMatch(/said done, not yet in CRM/);
+    expect(text).toMatch(/🔕 No reply \(1\)/);
+    expect(text).toMatch(/Jodie: Post purchase orders/);
+  });
+});
+
+describe("telegram bots — Master task-by-chat commands", () => {
+  beforeEach(() => { vi.clearAllMocks(); });
+
+  it("parseMasterCommand understands the plain commands", () => {
+    expect(parseMasterCommand("tasks")).toEqual({ type: "list" });
+    expect(parseMasterCommand("help")).toEqual({ type: "help" });
+    expect(parseMasterCommand("add task for Daniella: update payments"))
+      .toEqual({ type: "add", person: "daniella", title: "update payments" });
+    expect(parseMasterCommand("add a task for jodie to post the POs"))
+      .toEqual({ type: "add", person: "jodie", title: "post the POs" });
+    expect(parseMasterCommand("remove task 3")).toEqual({ type: "remove", id: 3 });
+    expect(parseMasterCommand("edit task 2: new wording"))
+      .toEqual({ type: "edit", id: 2, title: "new wording" });
+    expect(parseMasterCommand("add task for Bob: whatever"))
+      .toEqual({ type: "unknownPerson", person: "Bob" });
+    expect(parseMasterCommand("what's the weather?")).toBeNull();
+  });
+
+  it("add inserts a task with the next sort order and confirms", async () => {
+    vi.mocked(firestore.listAll).mockResolvedValueOnce([
+      { id: 1, botKey: "daniella", title: "x", active: true, sortOrder: 2 },
+    ] as any);
+    vi.mocked(firestore.insertOne).mockResolvedValueOnce(7 as any);
+    const reply = await handleMasterCommand("add task for Daniella: follow up unpaid");
+    expect(firestore.insertOne).toHaveBeenCalledWith(
+      "bot_daily_tasks",
+      expect.objectContaining({ botKey: "daniella", title: "follow up unpaid", active: true, sortOrder: 3 }),
+    );
+    expect(reply).toMatch(/Added for Daniella .*follow up unpaid/);
+  });
+
+  it("remove deactivates an existing task; missing id is reported", async () => {
+    vi.mocked(firestore.getById).mockResolvedValueOnce({ id: 3, botKey: "jodie", title: "Post POs", active: true } as any);
+    const ok = await handleMasterCommand("remove task 3");
+    expect(firestore.updateOne).toHaveBeenCalledWith("bot_daily_tasks", 3, { active: false });
+    expect(ok).toMatch(/Removed task 3/);
+
+    vi.mocked(firestore.getById).mockResolvedValueOnce(undefined as any);
+    const missing = await handleMasterCommand("remove task 99");
+    expect(missing).toMatch(/couldn't find task 99/);
+  });
+
+  it("routes a linked Master message through the command handler", async () => {
+    const master = {
+      id: 1, botKey: "master", personName: "Solomon", language: "en",
+      inviteToken: "t", telegramUserId: 500, linked: true, active: true,
+    };
+    vi.mocked(firestore.listAll).mockResolvedValueOnce([master] as any); // bot_accounts lookup
+    vi.mocked(firestore.listAll).mockResolvedValueOnce([] as any);       // bot_daily_tasks (empty)
+    const res = await handleTelegramUpdate("master", {
+      message: { from: { id: 500 }, chat: { id: 500 }, text: "tasks" },
+    });
+    expect(res.reply).toMatch(/No daily tasks are set up yet/);
+  });
+});
+
+describe("telegram bots — staff reminder engine", () => {
+  const DAY = "2027-01-04";
+  const daniella = {
+    id: 2, botKey: "daniella", personName: "Daniella", language: "en",
+    inviteToken: "t", telegramUserId: 200, linked: true, active: true,
+  };
+  const tasks = [
+    { id: 1, botKey: "daniella", title: "Update payments", detail: null, verifyHint: null, active: true, sortOrder: 1 },
+    { id: 2, botKey: "daniella", title: "Follow up unpaid", detail: null, verifyHint: null, active: true, sortOrder: 2 },
+    { id: 3, botKey: "daniella", title: "Check deliveries", detail: null, verifyHint: null, active: true, sortOrder: 3 },
+  ];
+  beforeEach(() => { vi.clearAllMocks(); });
+
+  it("morning marks each task pending and sends to connected staff", async () => {
+    vi.mocked(firestore.listAll).mockResolvedValueOnce([daniella] as any); // accounts
+    vi.mocked(firestore.listAll).mockResolvedValueOnce(tasks.slice(0, 2) as any); // tasks
+    vi.mocked(firestore.listAll).mockResolvedValueOnce([] as any); // statuses (none yet)
+    const res = await staffMorningRun(DAY);
+    expect(res.sentTo).toContain("daniella");
+    expect(firestore.insertOne).toHaveBeenCalledWith(
+      "bot_task_status", expect.objectContaining({ taskId: 1, state: "pending", dateKey: DAY }),
+    );
+  });
+
+  it("noon reminds only the still-pending tasks", async () => {
+    vi.mocked(firestore.listAll).mockResolvedValueOnce([daniella] as any); // accounts
+    vi.mocked(firestore.listAll).mockResolvedValueOnce(tasks.slice(0, 2) as any); // tasks
+    vi.mocked(firestore.listAll).mockResolvedValueOnce([
+      { id: 90, taskId: 1, botKey: "daniella", dateKey: DAY, state: "pending" },
+      { id: 91, taskId: 2, botKey: "daniella", dateKey: DAY, state: "done" },
+    ] as any); // statuses
+    const res = await staffNoonRun(DAY);
+    expect(res.remindedCount).toBe(1);
+    expect(firestore.updateOne).toHaveBeenCalledWith(
+      "bot_task_status", 90, expect.objectContaining({ state: "reminded" }),
+    );
+    expect(firestore.updateOne).not.toHaveBeenCalledWith(
+      "bot_task_status", 91, expect.anything(),
+    );
+  });
+
+  it("afternoon turns unanswered tasks into no_reply but leaves unverified alone", async () => {
+    vi.mocked(firestore.listAll).mockResolvedValueOnce([daniella] as any); // accounts
+    vi.mocked(firestore.listAll).mockResolvedValueOnce(tasks as any); // 3 tasks
+    vi.mocked(firestore.listAll).mockResolvedValueOnce([
+      { id: 90, taskId: 1, botKey: "daniella", dateKey: DAY, state: "pending" },
+      { id: 92, taskId: 2, botKey: "daniella", dateKey: DAY, state: "unverified" },
+    ] as any); // statuses (task 3 has none)
+    const res = await staffAfternoonFinalize(DAY);
+    expect(res.noReplyCount).toBe(2); // task 1 (pending) + task 3 (no status)
+    expect(firestore.updateOne).toHaveBeenCalledWith(
+      "bot_task_status", 90, expect.objectContaining({ state: "no_reply" }),
+    );
+    expect(firestore.insertOne).toHaveBeenCalledWith(
+      "bot_task_status", expect.objectContaining({ taskId: 3, state: "no_reply" }),
+    );
+    // task 2 (unverified) must not be changed
+    expect(firestore.updateOne).not.toHaveBeenCalledWith(
+      "bot_task_status", 92, expect.anything(),
+    );
+  });
+});
+
+describe("telegram bots — AI reply interpretation", () => {
+  const tasks = [
+    { id: 1, botKey: "daniella", title: "Update payments", detail: null, verifyHint: "payment recorded today", active: true, sortOrder: 1 },
+    { id: 2, botKey: "daniella", title: "Follow up unpaid", detail: null, verifyHint: null, active: true, sortOrder: 2 },
+  ] as any;
+
+  it("parseInterpretation reads valid JSON and rejects junk safely", () => {
+    const good = parseInterpretation('{"updates":[{"taskId":1,"claim":"done","detail":"SM Ormoc"}],"clarifyNeeded":false,"message":null}');
+    expect(good.clarifyNeeded).toBe(false);
+    expect(good.updates).toEqual([{ taskId: 1, claim: "done", detail: "SM Ormoc" }]);
+
+    const junk = parseInterpretation("I think maybe task one is done?");
+    expect(junk.clarifyNeeded).toBe(true);
+    expect(junk.updates).toEqual([]);
+
+    // invalid claim / invented id are filtered out → treated as needs-clarify
+    const bad = parseInterpretation('{"updates":[{"taskId":99,"claim":"maybe"}],"clarifyNeeded":false}');
+    expect(bad.updates).toEqual([]);
+    expect(bad.clarifyNeeded).toBe(true);
+  });
+
+  it("records a done-claim as UNVERIFIED (never auto-done) with the project note", () => {
+    const { writes, reply } = applyReplyInterpretation(
+      { updates: [{ taskId: 1, claim: "done", detail: "SM Ormoc" }], clarifyNeeded: false, message: null },
+      tasks, "en",
+    );
+    expect(writes).toEqual([{ taskId: 1, state: "unverified", note: "SM Ormoc" }]);
+    expect(writes.every((w) => w.state !== "done")).toBe(true); // never auto-done from words
+    expect(reply).toMatch(/recorded these as done/i);
+    expect(reply).toMatch(/SM Ormoc/);
+  });
+
+  it("asks a clarifying question when unclear, changing nothing", () => {
+    const { writes, reply } = applyReplyInterpretation(
+      { updates: [], clarifyNeeded: true, message: "Which project was that for?" },
+      tasks, "en",
+    );
+    expect(writes).toEqual([]);
+    expect(reply).toBe("Which project was that for?");
   });
 });

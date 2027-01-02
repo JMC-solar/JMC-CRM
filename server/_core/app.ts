@@ -14,6 +14,8 @@ import { poPdfRouter } from "../poPdf";
 import { retailPdfRouter } from "../retailPdf";
 import { netMeteringBillingPdfRouter } from "../netMeteringBillingPdf";
 import { projectBillingPdfRouter } from "../projectBillingPdf";
+import { telegramWebhookRouter } from "../telegramWebhook";
+import { botCronRouter } from "../botSchedule";
 import { createContext } from "./context";
 import { ENV } from "./env";
 
@@ -58,6 +60,8 @@ export function createApp(): Express {
   app.use(retailPdfRouter);
   app.use(netMeteringBillingPdfRouter);
   app.use(projectBillingPdfRouter);
+  app.use(telegramWebhookRouter);
+  app.use(botCronRouter);
 
   // tRPC API
   app.use(

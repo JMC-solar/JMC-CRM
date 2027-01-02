@@ -47,6 +47,7 @@ import {
   Wallet,
   Banknote,
   ShoppingBag,
+  Send,
 } from "lucide-react";
 import { CSSProperties, useEffect, useRef, useState } from "react";
 import { useLocation } from "wouter";
@@ -123,6 +124,7 @@ const menuSections = [
     title: "Admin",
     items: [
       { icon: Users, label: "User Management", path: "/users" },
+      { icon: Send, label: "Telegram Bots", path: "/telegram-bots" },
       { icon: Settings, label: "Settings", path: "/settings" },
     ],
   },

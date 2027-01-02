@@ -29,6 +29,7 @@ import Analytics from "./pages/Analytics";
 import UserManagement from "./pages/UserManagement";
 import Suppliers from "./pages/Suppliers";
 import Settings from "./pages/Settings";
+import TelegramBots from "./pages/TelegramBots";
 import Projects from "./pages/Projects";
 import ProjectDetail from "./pages/ProjectDetail";
 import NetMetering from "./pages/NetMetering";
@@ -123,6 +124,7 @@ function AppRouter() {
         <Route path="/maintenance-requests" component={MaintenanceRequests} />
         <Route path="/inventory-audit" component={InventoryAuditLog} />
         <Route path="/warehouse-transfers" component={WarehouseTransfers} />
+        <Route path="/telegram-bots"><AdminOnly><TelegramBots /></AdminOnly></Route>
         <Route path="/settings" component={Settings} />
         <Route path="/profile" component={Profile} />
         <Route path="/404" component={NotFound} />

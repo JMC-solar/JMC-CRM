@@ -72,7 +72,12 @@ import type {
   RetailSaleItem,
   MaintenanceRequest,
   MaintenanceRequestType,
+  BotAccount,
+  BotKey,
+  BotLanguage,
+  BotHoliday,
 } from "./models";
+import { randomUUID } from "crypto";
 import { money } from "./models";
 import { z } from "zod";
 
@@ -596,6 +601,22 @@ async function applyDeliveryCorrection(
   }
   await fsAudit(actorId, actorName, "correct", "purchase_order", poId, `Corrected received quantities on PO ${po.poNumber}: ${adjustedLines} line(s), net ${netUnits} unit(s); delivery status now ${newStatus}`);
   return { adjustedLines, netUnits, deliveryStatus: newStatus };
+}
+
+// The five Telegram bots, one per person. Wave 1: master/daniella/jodie (English);
+// Wave 2: geyradie/gil (Bisaya). Source of truth for creating the bot accounts.
+const BOT_DEFS: { botKey: BotKey; personName: string; language: BotLanguage }[] = [
+  { botKey: "master", personName: "Solomon", language: "en" },
+  { botKey: "daniella", personName: "Daniella", language: "en" },
+  { botKey: "jodie", personName: "Jodie", language: "en" },
+  { botKey: "geyradie", personName: "Geyradie", language: "bisaya" },
+  { botKey: "gil", personName: "Gil", language: "bisaya" },
+];
+
+// Build the Telegram deep link a person taps to connect their account to a bot.
+// Needs the bot's @username (from BotFather); null until Solomon enters it.
+function buildInviteLink(botUsername: string | null, token: string): string | null {
+  return botUsername ? `https://t.me/${botUsername.replace(/^@/, "")}?start=${token}` : null;
 }
 
 export const appRouter = router({
@@ -5159,6 +5180,100 @@ export const appRouter = router({
       await Promise.all(unread.map(n => fsUpdateOne("notifications", n.id, { read: true })));
       return { success: true };
     }),
+  }),
+
+  // ============ TELEGRAM BOTS (admin) ============
+  // Admin-only management of the five bots' linking. Read/writes only the bots'
+  // own tables — never any CRM figure. The bots themselves are not live until
+  // Solomon creates them in Telegram and adds the secret keys in Vercel.
+  bots: router({
+    // The five bot accounts for the admin page. Creates any missing rows so the
+    // page always shows all five, each with its one-time invite link.
+    listAccounts: adminProcedure.query(async () => {
+      let existing = await fsListAll<BotAccount>("bot_accounts");
+      const have = new Set(existing.map((a) => a.botKey));
+      const missing = BOT_DEFS.filter((d) => !have.has(d.botKey));
+      if (missing.length) {
+        for (const def of missing) {
+          await fsInsertOne("bot_accounts", {
+            botKey: def.botKey, personName: def.personName, language: def.language,
+            botUsername: null, inviteToken: randomUUID(),
+            telegramUserId: null, telegramUsername: null,
+            linked: false, linkedAt: null, active: true,
+          });
+        }
+        existing = await fsListAll<BotAccount>("bot_accounts");
+      }
+      const byKey = new Map(existing.map((a) => [a.botKey, a]));
+      // Canonical wave order (master, daniella, jodie, geyradie, gil).
+      return BOT_DEFS.map((def) => {
+        const a = byKey.get(def.botKey)!;
+        return {
+          id: a.id, botKey: a.botKey, personName: a.personName, language: a.language,
+          botUsername: a.botUsername ?? null,
+          linked: !!a.linked, telegramUsername: a.telegramUsername ?? null,
+          inviteLink: buildInviteLink(a.botUsername ?? null, a.inviteToken),
+          inviteToken: a.inviteToken,
+        };
+      });
+    }),
+    // Save the @username Solomon got from BotFather for a bot, so its invite
+    // link can be built.
+    setUsername: adminProcedure.input(z.object({ botKey: z.string(), botUsername: z.string().min(1) })).mutation(async ({ input }) => {
+      const accounts = await fsListAll<BotAccount>("bot_accounts", { where: [["botKey", "==", input.botKey]] });
+      const a = accounts[0];
+      if (!a) throw new Error("Bot not found — open the bots page first to create it.");
+      await fsUpdateOne("bot_accounts", a.id, { botUsername: input.botUsername.replace(/^@/, "").trim(), updatedAt: new Date() });
+      return { success: true };
+    }),
+    // Issue a fresh one-time invite link. Also unlinks the current account so the
+    // new link can be connected to the right person.
+    regenerateInvite: adminProcedure.input(z.object({ botKey: z.string() })).mutation(async ({ input }) => {
+      const accounts = await fsListAll<BotAccount>("bot_accounts", { where: [["botKey", "==", input.botKey]] });
+      const a = accounts[0];
+      if (!a) throw new Error("Bot not found.");
+      await fsUpdateOne("bot_accounts", a.id, {
+        inviteToken: randomUUID(), telegramUserId: null, telegramUsername: null,
+        linked: false, linkedAt: null, updatedAt: new Date(),
+      });
+      return { success: true };
+    }),
+
+    // --- Editable non-working-day list (Sundays are always off, in code) ---
+    listHolidays: adminProcedure.query(async () => {
+      const rows = await fsListAll<BotHoliday>("bot_holidays");
+      return rows
+        .filter((h) => h.active !== false)
+        .slice()
+        .sort((a, b) => a.dateKey.localeCompare(b.dateKey));
+    }),
+    addHoliday: adminProcedure.input(z.object({
+      dateKey: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Use a YYYY-MM-DD date"),
+      name: z.string().min(1),
+      scope: z.enum(["ph", "ormoc", "custom"]).default("custom"),
+    })).mutation(async ({ input }) => {
+      await fsInsertOne("bot_holidays", {
+        dateKey: input.dateKey, name: input.name, scope: input.scope, active: true,
+      });
+      return { success: true };
+    }),
+    removeHoliday: adminProcedure.input(z.object({ id: z.number() })).mutation(async ({ input }) => {
+      await fsUpdateOne("bot_holidays", input.id, { active: false });
+      return { success: true };
+    }),
+    // Show Solomon exactly what his Master bot would send at 9 AM / 4 PM today,
+    // without waiting for the cron. Read-only — builds the text, sends nothing.
+    previewSummary: adminProcedure
+      .input(z.object({ kind: z.enum(["morning", "afternoon"]) }))
+      .query(async ({ input }) => {
+        const { buildMorningSummary, buildAfternoonSummary } = await import("./botSummary");
+        const { manilaDateKey } = await import("./botSchedule");
+        const dateKey = manilaDateKey(new Date());
+        const text = input.kind === "morning"
+          ? await buildMorningSummary(dateKey)
+          : await buildAfternoonSummary(dateKey);
+        return { dateKey, text };
+      }),
   }),
 });
 export type AppRouter = typeof appRouter;
