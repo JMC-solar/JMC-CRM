@@ -151,10 +151,12 @@ function maskSecret(url: string): string {
   return secret ? url.split(secret).join("••••••") : url;
 }
 
-// The public base URL the bots' webhook lives under. Defaults to the live CRM
-// domain; override with APP_URL if it ever moves.
+// The public base URL the bots' webhook lives under. Must be the canonical
+// domain that serves directly (no redirect) — the apex jmcsolarcrm.com 308-
+// redirects to www, and Telegram does not follow redirects, so we use www.
+// Override with APP_URL if the domain ever changes.
 function appBaseUrl(): string {
-  return (process.env.APP_URL || "https://jmcsolarcrm.com").replace(/\/+$/, "");
+  return (process.env.APP_URL || "https://www.jmcsolarcrm.com").replace(/\/+$/, "");
 }
 
 // Tell Telegram to send this bot's messages to our site. Reads the bot token and
