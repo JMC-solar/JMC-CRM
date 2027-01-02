@@ -145,6 +145,62 @@ export async function sendTelegramMessage(botKey: string, chatId: number, text: 
   }
 }
 
+// Mask the secret inside a webhook URL so it's never shown in the UI or logs.
+function maskSecret(url: string): string {
+  const secret = process.env.TELEGRAM_WEBHOOK_SECRET;
+  return secret ? url.split(secret).join("••••••") : url;
+}
+
+// The public base URL the bots' webhook lives under. Defaults to the live CRM
+// domain; override with APP_URL if it ever moves.
+function appBaseUrl(): string {
+  return (process.env.APP_URL || "https://jmcsolarcrm.com").replace(/\/+$/, "");
+}
+
+// Tell Telegram to send this bot's messages to our site. Reads the bot token and
+// the shared webhook secret from Vercel — they never pass through the browser or
+// this chat. The returned url has the secret masked.
+export async function setTelegramWebhook(botKey: string): Promise<{ ok: boolean; message: string; url?: string }> {
+  const token = process.env[`TELEGRAM_TOKEN_${botKey.toUpperCase()}`];
+  const secret = process.env.TELEGRAM_WEBHOOK_SECRET;
+  if (!token) return { ok: false, message: `No token set in Vercel yet for this bot (TELEGRAM_TOKEN_${botKey.toUpperCase()}).` };
+  if (!secret) return { ok: false, message: "TELEGRAM_WEBHOOK_SECRET is not set in Vercel yet." };
+  const url = `${appBaseUrl()}/api/telegram/${botKey}/webhook/${secret}`;
+  try {
+    const res = await fetch(`https://api.telegram.org/bot${token}/setWebhook`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ url, allowed_updates: ["message", "edited_message"] }),
+    });
+    const data: any = await res.json();
+    if (data?.ok) return { ok: true, message: "Connected to Telegram. The bot will now receive messages.", url: maskSecret(url) };
+    return { ok: false, message: `Telegram refused: ${data?.description ?? "unknown error"}` };
+  } catch (e) {
+    return { ok: false, message: "Couldn't reach Telegram. Please try again." };
+  }
+}
+
+// Read back the current webhook state (for showing "connected / problem").
+export async function getTelegramWebhookStatus(botKey: string): Promise<{ configured: boolean; url?: string; pending?: number; lastError?: string | null; message: string }> {
+  const token = process.env[`TELEGRAM_TOKEN_${botKey.toUpperCase()}`];
+  if (!token) return { configured: false, message: `No token set in Vercel yet (TELEGRAM_TOKEN_${botKey.toUpperCase()}).` };
+  try {
+    const res = await fetch(`https://api.telegram.org/bot${token}/getWebhookInfo`);
+    const data: any = await res.json();
+    const info = data?.result ?? {};
+    const configured = Boolean(info.url);
+    return {
+      configured,
+      url: info.url ? maskSecret(info.url) : undefined,
+      pending: info.pending_update_count,
+      lastError: info.last_error_message ?? null,
+      message: configured ? "Connected to Telegram." : "Token is set, but not connected yet — tap Connect.",
+    };
+  } catch {
+    return { configured: false, message: "Couldn't reach Telegram to check status." };
+  }
+}
+
 export const telegramWebhookRouter = Router();
 
 // Telegram posts updates here. The :secret path segment (TELEGRAM_WEBHOOK_SECRET)

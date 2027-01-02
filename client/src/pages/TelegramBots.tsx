@@ -24,6 +24,10 @@ export default function TelegramBots() {
     onSuccess: () => { toast.success("New invite link created"); utils.bots.listAccounts.invalidate(); },
     onError: (e: any) => toast.error(e.message),
   });
+  const connectTelegram = trpc.bots.connectTelegram.useMutation({
+    onSuccess: (r: any) => r.ok ? toast.success(r.message) : toast.error(r.message),
+    onError: (e: any) => toast.error(e.message),
+  });
 
   // Editable non-working-day list (Sundays are always off automatically).
   const { data: holidays } = trpc.bots.listHolidays.useQuery();
@@ -146,6 +150,17 @@ export default function TelegramBots() {
                   ) : (
                     <p className="text-sm text-muted-foreground">Enter the bot's @username above to get the invite link.</p>
                   )}
+                </div>
+
+                <div className="flex items-center gap-2 flex-wrap">
+                  <Button
+                    variant="outline" size="sm" className="border-border"
+                    disabled={connectTelegram.isPending}
+                    onClick={() => connectTelegram.mutate({ botKey: b.botKey })}
+                  >
+                    <Send className="h-3 w-3 mr-1" /> Connect to Telegram
+                  </Button>
+                  <span className="text-xs text-muted-foreground">Tap after the bot's token is set in Vercel.</span>
                 </div>
 
                 <div>

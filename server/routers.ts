@@ -5261,6 +5261,20 @@ export const appRouter = router({
       await fsUpdateOne("bot_holidays", input.id, { active: false });
       return { success: true };
     }),
+    // Hook a bot up to Telegram (server-side, using the token + webhook secret
+    // from Vercel — never exposed to the browser). One tap instead of a command.
+    connectTelegram: adminProcedure
+      .input(z.object({ botKey: z.enum(["master", "daniella", "jodie", "geyradie", "gil"]) }))
+      .mutation(async ({ input }) => {
+        const { setTelegramWebhook } = await import("./telegramWebhook");
+        return setTelegramWebhook(input.botKey);
+      }),
+    telegramStatus: adminProcedure
+      .input(z.object({ botKey: z.enum(["master", "daniella", "jodie", "geyradie", "gil"]) }))
+      .query(async ({ input }) => {
+        const { getTelegramWebhookStatus } = await import("./telegramWebhook");
+        return getTelegramWebhookStatus(input.botKey);
+      }),
     // Show Solomon exactly what his Master bot would send at 9 AM / 4 PM today,
     // without waiting for the cron. Read-only — builds the text, sends nothing.
     previewSummary: adminProcedure
