@@ -101,7 +101,7 @@ export async function handleTelegramUpdate(
       await logMessage(account, "out", "answer", fromId, reply);
       return { reply };
     }
-    return { reply: "Got it. Send *help* to see what I can do right now (managing the daily checklists). Answering questions about the CRM comes next." };
+    return { reply: "I didn't catch that. Try *update* for today's status, *tasks* to see the checklists, or *help* for everything I can do. (Free-form questions come once the AI is switched on.)" };
   }
 
   // Staff reply: if the AI key is set, understand it (EN/Bisaya), record any
